@@ -894,6 +894,8 @@ class FVariable:
             o_min, o_max, o_step = original_qint
             assert round((o_max - o_min) / o_step) + 1 == size, f'table size {size} does not match original qint {original_qint}'
             _min, _max, _step = self.qint
+            if _min == _max and (_min - o_min) % o_step == 0:
+                _step = o_step
             assert o_step <= _step and o_max >= _max and o_min <= _min, (
                 f'Original quantization interval {original_qint} does not cover all values of the variable {self.qint}.'
             )
