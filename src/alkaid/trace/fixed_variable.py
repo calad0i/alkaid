@@ -638,7 +638,7 @@ class FVariable:
 
         if f < _f and round_mode == 'RND':
             return (self + 2.0 ** (-f - 1)).quantize(k, i, f, overflow_mode, 'TRN')
-        elif f < _f and round_mode == 'RND_CONV' and overflow_mode == 'WRAP':
+        elif f < _f and round_mode == 'RND_CONV' and overflow_mode == 'WRAP' and self.low != self.high:
             off: FVariable = self + 2.0 ** (-f - 1)
             roundup = off._wrap(k, i, f)
             (not_multiple) = off.bits[-_f + f :].unary_bit_op('any') * 2.0**-f
@@ -659,7 +659,8 @@ class FVariable:
             step = 2.0**-f
             _high = 2.0**i
             high, low = _high - step, -_high * k
-            val = (floor(val / step) * step - low) % (high - low + step) + low
+            val = (round(val / step) if round_mode == 'RND_CONV' else floor(val / step)) * step
+            val = (val - low) % (high - low + step) + low
             return FVariable.from_const(val, hwconf=self.hwconf)
 
         return self._wrap(k, i, f)

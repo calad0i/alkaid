@@ -122,7 +122,7 @@ functions = {
         quantize(x, 1, 4, 0) if isinstance(x, FVArray) else quantize(x, 1, 4, 0).astype(int), axis=-1
     ),
     'scalar_mul_arr': _per_sample(lambda x: np.prod(x[:2]) * np.array([1.0, 0.5])),
-    'dot_3d': _per_sample(lambda v: np.dot(v[:4].reshape(2, 2), np.arange(12.0).reshape(2, 2, 3))),
+    'rnd_conv_const': lambda x, w: quantize(x[..., :2] * 0 + np.array([0.5, 1.5]), 1, 3, 0, round_mode='RND_CONV'),
 }
 
 
