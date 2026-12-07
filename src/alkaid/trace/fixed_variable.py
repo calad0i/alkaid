@@ -629,7 +629,7 @@ class FVariable:
             step = 2.0**-f
             _high = 2.0**i
             high, low = _high - step, -_high * k
-            val = (floor(val / step) * step - low) % (2 * _high) + low
+            val = (floor(val / step) * step - low) % (high - low + step) + low
             return FVariable.from_const(val, hwconf=self.hwconf)
 
         return self._wrap(k, i, f)
