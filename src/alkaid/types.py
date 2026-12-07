@@ -326,19 +326,15 @@ class CombLogic(NamedTuple):
                 ret = op.data[0] * op.qint.step
             case 6:  # MSB Mux
                 id_true, id_false, id_c = op.addr
-                k, v0, v1 = buf[id_c], buf[id_true], buf[id_false]
-                shift = op.data[0]
-
-                if isinstance(k, FVariable):
-                    ret = k.msb_mux(v0, v1 * 2**shift, op.qint)  # type: ignore
+                k, v0, v1 = buf[id_c], buf[id_true], buf[id_false] * 2.0 ** op.data[0]
+                qint_k = self.ops[id_c].qint
+                edge = 0.0 if qint_k.min < 0 else 2.0 ** (qint_k.kif.integers - 1)
+                if isinstance(k, FVariable) and k.low < edge <= k.high:
+                    ret = k.msb_mux(v0, v1, op.qint)  # type: ignore
                 else:
-                    qint_k = self.ops[id_c].qint
-                    if qint_k.min < 0:
-                        ret = v0 if k < 0 else v1 * 2.0**shift
-                    else:
-                        _k, _i, _f = qint_k.kif
-                        ret = v0 if k >= 2.0 ** (_i - 1) else v1 * 2.0**shift
-                    ret = _quantize(ret, *op.qint.kif, round_mode='TRN')
+                    val = k.low if isinstance(k, FVariable) else k
+                    msb = val < 0 if qint_k.min < 0 else val >= edge
+                    ret = _quantize(v0 if msb else v1, *op.qint.kif, round_mode='TRN')
             case 7:  # multiplication
                 v0, v1 = buf[op.addr[0]], buf[op.addr[1]]
                 ret = v0 * v1

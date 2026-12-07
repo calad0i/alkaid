@@ -62,6 +62,18 @@ functions = {
     'sign': lambda x, w: np.sign(x),
     'signbit': lambda x, w: np.signbit(x),
     'const_propagation': lambda x, w: x * 3 - 2 + 1.5 - 0.5 * x - 0.25 * x + 0.5,
+    'bit_all_frac': lambda x, w: (
+        (quantize(x * 0.125, 0, 0, 3) | 0.625).to_bool('all')
+        if isinstance(x, FVArray)
+        else (((quantize(x * 0.125, 0, 0, 3) * 8).astype(int) | 5) == 7).astype(float)
+    ),
+    'bit_all_pos_low': lambda x, w: (
+        u.to_bool('all') if isinstance(u := np.maximum(quantize(x, 0, 3, 0), 5), FVArray) else (u == 7).astype(float)
+    ),
+    'abs_neg_pow2_const': lambda x, w: np.abs(x * 0 - 2.0 ** np.arange(-2, 6)),
+    'bit_xor_ones': lambda x, w: (
+        (quantize(x, 0, 2, 0) if isinstance(x, FVArray) else quantize(x, 0, 2, 0).astype(int)) ^ np.array([7, -1] * 4)
+    ),
     'argmax': lambda x, w: np.argmax(x, axis=-1, keepdims=False),
     'argmin': lambda x, w: np.argmin(x, axis=-1, keepdims=True),
     'argmax_4': lambda x, w: np.argmax(x[..., :4], axis=-1, keepdims=False),
@@ -89,6 +101,49 @@ class TestOperations(OperationTest):
     @pytest.fixture(params=list(functions.keys()))
     def op_func(self, request, w8x8: np.ndarray, test_data, inp):
         return lambda x: functions[request.param](x, w8x8)
+
+
+narrowing_replays = {
+    'bit_not': (
+        ([0, 1], [3, 3], [0, 0]),
+        ([0.0, 0.0], [3.0, 3.0], [1.0, 1.0]),
+        lambda x: ~x,
+    ),
+    'bit_all': (
+        ([0, 1, 1], [3, 3, 3], [0, 0, 0]),
+        ([0.0, -2.0, -2.0], [3.0, 2.0, 1.0], [1.0, 2.0, 1.0]),
+        lambda x: x.to_bool('all'),
+    ),
+    'msb_mux_signed': (
+        ([1, 1, 1], [3, 3, 3], [0, 0, 0]),
+        ([1.0, -4.0, -2.0], [3.0, -1.0, 2.0], [1.0, 1.0, 1.0]),
+        lambda x: np.where(x < 0, x * 2, x + 5),
+    ),
+    'msb_mux_unsigned': (
+        ([0, 0, 0], [3, 3, 3], [0, 0, 0]),
+        ([0.0, 4.0, 2.0], [3.0, 7.0, 6.0], [1.0, 1.0, 1.0]),
+        lambda x: FVArray(np.array([v.msb_mux(v + 1, v * 2) for v in np.asarray(x).ravel()])),
+    ),
+}
+
+
+class TestNarrowingReplay:
+    @pytest.fixture(params=list(narrowing_replays))
+    def case(self, request):
+        return narrowing_replays[request.param]
+
+    def test(self, case):
+        (k, i, f), (lo, hi, st), fn = case
+        wide = FVArray.from_kif(np.array(k), np.array(i), np.array(f))
+        comb = trace(wide, fn(wide))
+        narrow = FVArray.from_lhs(np.array(lo), np.array(hi), np.array(st))
+        replayed = trace(narrow, comb(narrow, quantize=False))
+
+        grids = [np.arange(l, h + s / 2, s) for l, h, s in zip(lo, hi, st)]
+        data = np.stack(np.meshgrid(*grids, indexing='ij'), axis=-1).reshape(-1, len(grids))
+        expected = comb.predict(data, n_threads=1)
+        np.testing.assert_equal(replayed.predict(data, n_threads=1), expected)
+        np.testing.assert_equal(np.array([comb(list(map(float, row)), quantize=False) for row in data]), expected)
 
 
 class TestSort(OperationTest):

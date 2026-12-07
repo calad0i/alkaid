@@ -340,15 +340,21 @@ class TestBitNot(OperationTestSynth):
         inp = FVArray.from_kif(k, i, f)
         return inp
 
-    @pytest.fixture(params=['not'])
+    @pytest.fixture(params=['not', 'not_not_neg', 'not_neg_not'])
     def op_func(self, request, signed):
         def func(x):
-            if request.param == 'not':
-                if not isinstance(x, FVArray):
-                    x = x.astype(np.int8) if signed else x.astype(np.uint8)
-                x = ~x
-            else:
-                raise ValueError(f'Unknown unary bit op {request.param}')
+            is_fva = isinstance(x, FVArray)
+            if not is_fva:
+                x = x.astype(np.int8 if signed else np.uint8)
+            match request.param:
+                case 'not':
+                    x = ~x
+                case 'not_not_neg':
+                    x = ~(~(-(x if is_fva else x.astype(np.int16))))
+                case 'not_neg_not':
+                    x = ~(-(~x if is_fva else (~x).astype(np.int16)))
+                case _:
+                    raise ValueError(f'Unknown unary bit op {request.param}')
 
             return x + 3.75
 

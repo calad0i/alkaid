@@ -213,7 +213,7 @@ def _unary_bit_op(a: float, op: int, qint_from: QInterval, qint_to: QInterval | 
         case 1:
             return float(_a != 0)
         case 2:
-            return float(_a == qint_from.max) if qint_from.min >= 0 else float(_a == -1)
+            return float(_a == (-1 if k else 2 ** (i + f) - 1))
         case _:
             raise ValueError(f'Invalid unary bit op {op}')
 
@@ -711,10 +711,7 @@ class FVariable:
             return (-c * b.step) & b if b.opr != 'const' else c * b
 
         if self.opr == 'const':
-            if self.low >= 0:
-                return b if self.high == 0 else a
-            else:
-                return b if log2(abs(self.low)) % 1 == 0 else a
+            return b if self.low == 0 else a
         if self.opr == 'wrap':
             k, i, _ = self.kif
             k0, i0, _ = self._from[0].kif
@@ -911,24 +908,15 @@ class FVariable:
             return self.msb()
 
         _data = ops[_type]
+        k, i, f = self.kif
         if _type == 'not':
-            if self.opr == 'const':
-                return ~round(self.low / self.step) * self.step
-            if self.opr == 'bit_unary' and self._data == 0:
-                return self._from[0] * (self._factor / self._from[0]._factor)
-            k, i, f = self.kif
+            if self.opr == 'bit_unary' and self._data == 0 and self._factor > 0:
+                return self._from[0] * (self._factor / abs(self._from[0]._factor))
             return FVariable.from_kif(
                 k, i, f, hwconf=self.hwconf, opr='bit_unary', _data=_data, _from=(self,), _factor=abs(self._factor)
             )
-        if _type == 'all':
-            if self.low > 0:
-                return self.from_const(0, hwconf=self.hwconf)
-            if self.high < -self.step:
-                return self.from_const(0, hwconf=self.hwconf)
-            if self.low == 0:
-                _max = log2(self.high + self.step)
-                if _max % 1 != 0:
-                    return self.from_const(0, hwconf=self.hwconf)
+        if _type == 'all' and self.high < (0.0 if k else 2.0**i) - self.step:
+            return self.from_const(0, hwconf=self.hwconf)
 
         return FVariable(0, 1, 1, hwconf=self.hwconf, opr='bit_unary', _data=int(_data), _from=(self,), _factor=1)
 
@@ -965,29 +953,17 @@ class FVariable:
             return other.binary_bit_op(self, _type)
 
         if other.opr == 'const':
-            if self.opr == 'const':
-                step = min(self.step, other.step)
-                self_int, other_int = round(self.low / step), round(other.low / step)
-                match _type:
-                    case 'and':
-                        return self.from_const(float(self_int & other_int) * step, hwconf=self.hwconf)
-                    case 'or':
-                        return self.from_const(float(self_int | other_int) * step, hwconf=self.hwconf)
-                    case 'xor':
-                        return self.from_const(float(self_int ^ other_int) * step, hwconf=self.hwconf)
             if other.low == 0:  # 0
                 if _type == 'and':
                     return other
                 if _type == 'or' or _type == 'xor':
                     return self
-            _ones_neg = -self.step
-            _ones_pos = (2.0**i) - self.step
-            if (k == 0 and other.low == _ones_pos) or (k == 1 and other.low == _ones_neg):
+            if other.low == (0.0 if k else 2.0**i) - self.step:
                 if _type == 'and':
                     return self.quantize(k, i, f)
                 if _type == 'or':
                     return other.quantize(k, i, f)
-                if _type == 'xor':
+                if _type == 'xor' and self.kif[:2] == (k, i):
                     return self.unary_bit_op('not').quantize(k, i, f)
 
         _data = ops[_type]
