@@ -7,6 +7,7 @@ from hashlib import sha256
 from math import ceil, floor, log2
 from typing import Any, NamedTuple, overload
 from uuid import UUID
+from warnings import warn
 
 import numpy as np
 from numpy.typing import NDArray
@@ -16,6 +17,14 @@ from ..types import QInterval
 from .affine_interval import AffineInterval
 
 rd = random.Random()
+
+
+def _f32_const(val: int | float) -> float:
+    val = float(val)
+    f32 = float(np.float32(val))
+    if f32 != val and val == val:
+        warn(f'Constant {val} is not exact in float32; casting to {f32}', stacklevel=3)
+    return f32
 
 
 class HWConfig(NamedTuple):
@@ -343,7 +352,7 @@ class FVariable:
 
     @classmethod
     def from_const(cls, const: float, hwconf: HWConfig):
-        const = float(const)
+        const = _f32_const(const)
         _factor = 2 ** get_lsb_loc(const) if const != 0 else 1.0
         return cls(const, const, -1, hwconf=hwconf, opr='const', _factor=_factor)
 
@@ -386,9 +395,9 @@ class FVariable:
         )
 
     def _const_add(self, other: float | None) -> 'FVariable':
-        if other is None:
+        if other is None or other == 0:
             return self
-        other = float(other)
+        other = _f32_const(other)
         if other == 0:
             return self
 

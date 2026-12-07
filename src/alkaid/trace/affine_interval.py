@@ -18,7 +18,6 @@ class AffineInterval:
     def __init__(self, coeffs: dict[AtomicInterval, float], bias: float):
         self.coeffs = coeffs
         self.bias = bias
-        self._cached: QInterval | None = None
 
     @classmethod
     def new(cls, qint: QInterval) -> 'AffineInterval':
@@ -30,13 +29,8 @@ class AffineInterval:
     def qint(self) -> QInterval:
         min_val = self.bias
         max_val = self.bias
-
-        if not self.coeffs:
-            # Pure constant
-            step = 2.0 ** get_lsb_loc(min_val)
-            return QInterval(min_val, max_val, step)
-
         step = 2.0 ** get_lsb_loc(self.bias)
+
         for atom, coeff in self.coeffs.items():
             assert coeff != 0
             if coeff > 0:
