@@ -926,6 +926,14 @@ class FVariable:
             'or': 1,
             'xor': 2,
         }
+
+        if other is self:
+            match _type:
+                case 'and' | 'or':
+                    return self
+                case 'xor':
+                    return FVariable.from_const(0, hwconf=self.hwconf)
+
         k, i, f = self.kif
         k_other, i_other, f_other = other.kif
         i, f = max(i, i_other), max(f, f_other)
