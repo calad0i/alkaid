@@ -197,7 +197,7 @@ class CombLogic(NamedTuple):
         Parameters
         ----------
         inp : list | np.ndarray | tuple
-            Input data to be processed. The input data should be a list or numpy array of objects.
+            Input data to be processed, flattened across its axes in row-major order.
         quantize : bool
             If True, the input data will be quantized to the output quantization intervals.
             Only floating point data types are supported when quantize is True.
@@ -212,20 +212,21 @@ class CombLogic(NamedTuple):
         Returns
         -------
         np.ndarray
-            The output data after applying the operations defined in the solution.
-
+            Output values as an `FVArray` for symbolic inputs, or a plain array otherwise.
         """
 
+        from .trace.fixed_variable_array import FVArray
+
         buf = np.empty(len(self.ops), dtype=object)
-        inp = np.asarray(inp)
+        _inp = np.asarray(inp).ravel()
 
         if quantize:  # TRN and WRAP
             k, i, f = self.inp_kifs
-            inp = [_quantize(*x, round_mode='TRN') for x in zip(inp, k, i, f)]
-        inp = inp * (2.0 ** np.array(self.inp_shifts))
+            _inp = [_quantize(*x, round_mode='TRN') for x in zip(_inp, k, i, f)]
+        _inp = _inp * (2.0 ** np.array(self.inp_shifts))
 
         for i, op in enumerate(self.ops):
-            buf[i] = self.exec_op(op, buf, inp)
+            buf[i] = self.exec_op(op, buf, _inp)
 
         sf = 2.0 ** np.array(self.out_shifts, dtype=np.float64)  # type: ignore
         sign = np.where(self.out_negs, -1, 1)
@@ -287,8 +288,10 @@ class CombLogic(NamedTuple):
 
         if dump:
             return buf
-        out_buf = np.array([buf[i] if i >= 0 else 0 for i in self.out_idxs])
-        return out_buf * sf * sign
+        out = np.array([buf[i] if i >= 0 else 0 for i in self.out_idxs]) * sf * sign
+        if isinstance(inp, FVArray):
+            return FVArray(out, inp.solver_options, hwconf=inp.hwconf)
+        return out
 
     def exec_op(self, op: Op, buf: np.ndarray, inp: np.ndarray):
         from .trace.fixed_variable import FVariable
