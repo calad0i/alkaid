@@ -112,7 +112,8 @@ class LookupTable:
 
     def lookup(self, var, qint_in: QInterval | tuple[float, float, float]):
         if isinstance(var, FVariable):
-            return var.lookup(self, original_qint=qint_in)
+            table = self.float_table if self.mask is None else np.where(self.mask, np.nan, self.float_table)
+            return var.lookup(table, original_qint=qint_in)
         else:
             _min, _max, _step = qint_in
             assert _min <= var <= _max, f'Value {var} out of range [{_min}, {_max}]'

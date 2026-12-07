@@ -94,6 +94,7 @@ functions = {
     'ufunc_all': lambda x, w: (x[..., :2] > 0).all(axis=-1),
     'retard_op_fuse': lambda x, w: np.round(1.14514 / ((3.14 * (np.pi + (1 - np.pi * (-np.sin(x)) ** 2 + 1)) - 2.7) / 1.919810)),
     'quantize_const': lambda x, w: quantize(x * 0 + np.arange(-4.0, 4.0), 0, 2, 0),
+    'cmvm_signed_1bit': lambda x, w: quantize(x, 1, 0, 0) @ w,
 }
 
 

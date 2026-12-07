@@ -106,7 +106,7 @@ def _binary_lut_groups(cm: np.ndarray, bit_mask: np.ndarray, group_size: int) ->
 def _cmvm_binary_lut(cm: np.ndarray, v_raw: np.ndarray, groups: list[list[np.ndarray]]) -> np.ndarray:
     """Lower selected full-width groups into partial-sum LUTs."""
     v_flat = v_raw.reshape(-1)
-    step = np.array([float(_v.step) for _v in v_flat], dtype=np.float64)
+    scale = np.array([(-1.0 if _v.low < 0 else 1.0) / float(_v.step) for _v in v_flat], dtype=np.float64)
 
     outputs = []
     for j, output_groups in enumerate(groups):
@@ -116,11 +116,11 @@ def _cmvm_binary_lut(cm: np.ndarray, v_raw: np.ndarray, groups: list[list[np.nda
             powers = 2 ** np.arange(len(group))
             codes = np.arange(2 ** len(group))[:, None]
             address = _sum(
-                (v_flat[index] if step[index] == 1.0 else v_flat[index] * (1.0 / step[index])) * power
+                (v_flat[index] if scale[index] == 1.0 else v_flat[index] * scale[index]) * power
                 for index, power in zip(group, powers)
             )
-            table = ((codes & powers) != 0) @ (col[group] * step[group])
-            group_terms.append(LookupTable(table).lookup(address, (0.0, float(table.size - 1), 1.0)))  # type: ignore
+            table = ((codes & powers) != 0) @ (col[group] / scale[group])
+            group_terms.append(address.lookup(table, (0.0, float(table.size - 1), 1.0)))  # type: ignore
         outputs.append(_sum(group_terms))
     return np.asarray(outputs, dtype=object)
 
