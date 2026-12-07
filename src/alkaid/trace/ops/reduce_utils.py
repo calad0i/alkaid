@@ -73,7 +73,11 @@ def _prepare_reduce(arr: np.ndarray, axis: int | Sequence[int] | None, keepdims:
     all_axis = tuple(range(arr.ndim))
     axis = axis if axis is not None else all_axis
     axis = (axis,) if isinstance(axis, int) else tuple(axis)
+    if oob := [a for a in axis if not -arr.ndim <= a < arr.ndim]:
+        raise np.exceptions.AxisError(oob[0], arr.ndim)
     axis = tuple(a if a >= 0 else a + arr.ndim for a in axis)
+    if len(set(axis)) != len(axis):
+        raise ValueError("duplicate value in 'axis'")
 
     xpose_axis = sorted(all_axis, key=lambda a: (a in axis) * 1000 + a)
     if keepdims:
