@@ -299,8 +299,8 @@ def einsum(fn: str, input0, input1):
     r = _einsum(fn, input0, input1)
 
     if fg0:
-        return FVArray(r, input0.solver_options)
+        return FVArray(r, input0.solver_options, hwconf=input0.hwconf)
     elif fg1:
-        return FVArray(r, input1.solver_options)
+        return FVArray(r, input1.solver_options, hwconf=input1.hwconf)
     else:
         return r

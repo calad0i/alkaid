@@ -243,7 +243,7 @@ def cost_lat_op(
         case -2:  # neg
             c, l = 0, 0
         case -1:  # READ
-            c, l = 0, 0
+            c, l = 0, op.latency
         case 0 | 1:  # +/-
             op0, op1 = ops[op.addr[0]], ops[op.addr[1]]
             qint0, qint1 = op0.qint, op1.qint

@@ -165,7 +165,7 @@ def cmvm(cm: np.ndarray, v: 'FVArray', solver_options: solver_options_t) -> np.n
         parts.append(mmm(v_raw, offload_cm))
     if not parts:
         return np.zeros(cm.shape[1], dtype=object)
-    return np.sum(FVArray(np.array(parts)), axis=0)
+    return np.sum(FVArray(np.array(parts), hwconf=v.hwconf), axis=0)
 
 
 _unary_functions = (

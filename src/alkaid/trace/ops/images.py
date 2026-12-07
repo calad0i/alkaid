@@ -99,7 +99,7 @@ def _gather_patches(
     if isinstance(gathered, FVArray):
         _vars = np.asarray(gathered)
         _vars = np.where(mask_b, _vars, pad_value)
-        gathered = FVArray(_vars, gathered.solver_options)
+        gathered = FVArray(_vars, gathered.solver_options, hwconf=gathered.hwconf)
     else:
         gathered = np.where(mask_b, gathered, pad_value)  # type: ignore
 

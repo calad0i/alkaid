@@ -413,9 +413,13 @@ class CombLogic(NamedTuple):
         return np.array([qi.kif for qi in self.out_qint]).T
 
     @property
-    def inp_latency(self):
+    def inp_latency(self) -> np.ndarray:
         """Latencies of all input elements of the solution."""
-        return [op.latency for op in self.ops if op.opcode == -1]
+        lat = np.zeros(self.shape[0], dtype=np.float64)
+        for op in self.ops:
+            if op.opcode == -1:
+                lat[op.data[0]] = op.latency
+        return lat
 
     @property
     def inp_qint(self):
