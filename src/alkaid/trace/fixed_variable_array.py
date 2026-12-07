@@ -658,11 +658,12 @@ _UFUNC_REDUCE[np.bitwise_or] = _np_any
 
 @_array_fn(np.clip)
 def _np_clip(a, a_min, a_max, out=None, **kw):
-    _a, _amin, _amax = np.broadcast_arrays(np.asarray(a), a_min, a_max)
+    fva = next(v for v in (a, a_min, a_max) if isinstance(v, FVArray))
+    _a, _amin, _amax = np.broadcast_arrays(to_raw_arr(a), to_raw_arr(a_min), to_raw_arr(a_max))
     shape = _a.shape
     r = np.array([_max_of(v, lo) for v, lo in zip(_a.ravel(), _amin.ravel())])
     r = np.array([_min_of(v, hi) for v, hi in zip(r, _amax.ravel())])
-    return FVArray(r.reshape(shape), a.solver_options, hwconf=a.hwconf)
+    return FVArray(r.reshape(shape), fva.solver_options, hwconf=fva.hwconf)
 
 
 @_array_fn(np.einsum)
