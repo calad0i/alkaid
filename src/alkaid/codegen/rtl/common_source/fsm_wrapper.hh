@@ -208,9 +208,8 @@ template <typename config_t> class FSMWrapper {
         }
 
         for (size_t step = 0; step < steps; ++step) {
-            const size_t t = t_;
             for (size_t i = 0; i < config_t::n_inputs; ++i) {
-                if (scheduled && !fsm_schedule_check(config_t::signal_schedules[i], t)) {
+                if (scheduled && !fsm_schedule_check(config_t::signal_schedules[i], t_)) {
                     continue;
                 }
                 const size_t sample_idx = input_counts[i]++;
@@ -220,7 +219,6 @@ template <typename config_t> class FSMWrapper {
             }
 
             eval();
-            tick();
 
             for (size_t j = 0; j < config_t::n_outputs; ++j) {
                 const size_t sid = config_t::n_inputs + j;
@@ -230,6 +228,8 @@ template <typename config_t> class FSMWrapper {
                 const size_t sample_idx = output_counts[j]++;
                 get_float_signal(sid, output_data[j] + sample_idx * config_t::signal_sizes[sid]);
             }
+
+            tick();
         }
     }
 };

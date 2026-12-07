@@ -676,20 +676,22 @@ class FSMEmu:
                     self.buffers[port.name][:] = data[port.name][idx]
 
             self.eval()
-            self.tick()
-            self.eval()
 
             for port in self.fsm.out_signals:
                 if scheduled:
                     if not port.schedule.check(self._t):  # type: ignore
                         continue
-                    idx = port.schedule.n_valid_samples_between(t0, self._t) - 1  # type: ignore
+                    idx = port.schedule.n_valid_samples_between(t0, self._t + 1) - 1  # type: ignore
                 else:
-                    idx = self._t - t0 - 1
+                    idx = self._t - t0
                 results[port.name][idx] = self.buffers[port.name]
+
             if not output_only:
                 for port in self.fsm.internal_signals:
-                    results[port.name][self._t] = self.buffers[port.name]
+                    results[port.name][self._t - t0] = self.buffers[port.name]
+
+            self.tick()
+            self.eval()
 
         return results
 
@@ -702,7 +704,6 @@ class FSMEmu:
             assert port.schedule is not None, f'Port {port.name} does not have a schedule'
             _period.add(port.schedule.period)
         assert len(_period) == 1, 'All signals must have the same schedule period'
-        extra_steps = max(port.schedule.bias for port in self.fsm.out_signals)  # type: ignore
-
+        extra_steps = max(*(port.schedule.bias for port in self.fsm.out_signals), 0)  # type: ignore
         self.soft_reset()
-        return self.run(data, extra_steps=max(extra_steps - 1, 0), scheduled=True, output_only=True)
+        return self.run(data, extra_steps=extra_steps, scheduled=True, output_only=True)

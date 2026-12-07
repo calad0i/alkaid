@@ -655,7 +655,7 @@ class RTLModel:
             assert port.schedule is not None, f'Port {port.name} does not have a schedule'
             _period.add(port.schedule.period)
         assert len(_period) == 1, 'All signals must have the same schedule period'
-        extra_steps: int = max(max(port.schedule.bias for port in self.fsm.out_signals) - 1, 0)  # type: ignore
+        extra_steps: int = max(*(port.schedule.bias for port in self.fsm.out_signals), 0)  # type: ignore
         self.soft_reset()
         ret = self.run(data, extra_steps=extra_steps, scheduled=True, output_only=True, n_threads=n_threads)
         if not always_return_dict and len(ret) == 1:

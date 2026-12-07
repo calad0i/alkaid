@@ -37,10 +37,10 @@ def _fsmemu_step_run(emu: FSMEmu, data: dict, steps: int) -> dict[str, np.ndarra
         for p in emu.fsm.inp_signals:
             emu.buffers[p.name][:] = data[p.name][step]
         emu.eval()
-        emu.tick()
-        emu.eval()
         for p in emu.fsm.out_signals:
             out[p.name][step] = emu.buffers[p.name]
+        emu.tick()
+        emu.eval()
     return out
 
 
@@ -60,10 +60,10 @@ def _rtl_step_run(emu: RTLModel, data: dict, steps: int) -> dict[str, np.ndarray
             value = samples[step] if samples.ndim == 1 and p.size == 1 else samples.reshape(samples.shape[0], p.size)[step]
             emu.set_port(p.name, value)
         emu.eval()
-        emu.tick()
-        emu.eval()
         for p in emu.fsm.out_signals:
             out[p.name][step] = emu.get_port(p.name)
+        emu.tick()
+        emu.eval()
     return out
 
 
@@ -71,15 +71,16 @@ def _run_both(fsm: FSM, data: dict, prj_name: str, path, flavor: str, steps: int
     """Compare the Verilated emulator against the cycle-accurate Python reference."""
     path = Path(path)
     if steps is None:
-        steps = min(len(np.asarray(data[p.name])) for p in fsm.inp_signals)
+        steps = min(len(data[p.name]) for p in fsm.inp_signals)
     data = {k: np.asarray(v, dtype=np.float64) for k, v in data.items()}
+    tail = max(p.schedule.bias for p in fsm.out_signals if p.schedule is not None)
     ref_emu = FSMEmu(fsm)
     ref_emu.soft_reset()
-    ref = _fsmemu_step_run(ref_emu, data, steps)
+    ref = ref_emu.run(data, steps=steps, extra_steps=tail)
     emu = RTLModel(fsm, path, prj_name=prj_name, flavor=flavor)
     emu.compile(nproc=1)
     emu.soft_reset()
-    got = emu.run(data, steps=steps, scheduled=False)
+    got = emu.run(data, steps=steps, extra_steps=tail)
     ref_step = _fsmemu_step_run(ref_emu, data, steps)
     step_got = _rtl_step_run(emu, data, steps)
     for name, expected in ref_step.items():
@@ -100,10 +101,10 @@ def _mac_fsm():
     """acc <= acc + a*b  (8-bit unsigned operands, 20-bit accumulator)."""
     comb = _trace_comb([0, 0, 0], [20, 8, 8], [0, 0, 0], lambda x: quantize(x[0] + x[1] * x[2], 0, 20, 0))
     sin, sout = _comb_io_signals('mac', comb)
-    a = Signal('a', True, ((0, 8, 0),), reg=False, mode='r')
-    b = Signal('b', True, ((0, 8, 0),), reg=False, mode='r')
+    a = Signal('a', True, ((0, 8, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    b = Signal('b', True, ((0, 8, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
     acc = Signal('acc', False, ((0, 20, 0),), reg=True, mode='rw', rst_to=(0,))
-    y = Signal('y', True, ((0, 20, 0),), reg=False, mode='w')
+    y = Signal('y', True, ((0, 20, 0),), reg=False, schedule=ModuloSchedule((1,), 1), mode='w')
     conns = (
         Conn(acc, sin[0:1]),
         Conn(a, sin[1:2]),
@@ -133,9 +134,9 @@ def _fir_fsm(coeffs):
     n = len(coeffs)
     comb = _trace_comb([1] * n, [8] * n, [0] * n, lambda x: quantize(np.dot(x, coeffs), 1, 16, 4))
     sin, sout = _comb_io_signals('fir', comb)
-    x = Signal('x', True, ((1, 8, 0),), reg=False, mode='r')
+    x = Signal('x', True, ((1, 8, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
     taps = [Signal(f'tap{i}', False, ((1, 8, 0),), reg=True, mode='rw', rst_to=(0,)) for i in range(n)]
-    y = Signal('y', True, ((1, 16, 4),), reg=False, mode='w')
+    y = Signal('y', True, ((1, 16, 4),), reg=False, schedule=ModuloSchedule((1,), 1), mode='w')
     conns = [Conn(x, taps[0])]
     conns += [Conn(taps[i - 1], taps[i]) for i in range(1, n)]  # shift register
     conns += [Conn(taps[i], sin[i : i + 1]) for i in range(n)]
@@ -165,9 +166,9 @@ def _iir_fsm(a=0.5, b=0.5):
     """Single-pole feedback: y <= quantize(b*x + a*y_prev), driven by a CombLogic block."""
     comb = _trace_comb([1, 1], [8, 8], [4, 4], lambda v: quantize(v[0] * b + v[1] * a, 1, 8, 4))
     sin, sout = _comb_io_signals('iir', comb)
-    x = Signal('x', True, ((1, 8, 4),), reg=False, mode='r')
+    x = Signal('x', True, ((1, 8, 4),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
     yreg = Signal('yreg', False, ((1, 8, 4),), reg=True, mode='rw', rst_to=(0,))
-    y = Signal('y', True, ((1, 8, 4),), reg=False, mode='w')
+    y = Signal('y', True, ((1, 8, 4),), reg=False, schedule=ModuloSchedule((1,), 1), mode='w')
     conns = (
         Conn(x, sin[0:1]),
         Conn(yreg, sin[1:2]),  # y_prev feedback
@@ -194,10 +195,10 @@ def _counter_fsm():
     """4-bit up counter using the load-enable shorthand; wraps mod 16."""
     comb = _trace_comb([0], [4], [0], lambda x: quantize(x[0] + 1.0, 0, 4, 0))  # +1 mod 16
     sin, sout = _comb_io_signals('inc', comb)
-    rst = Signal('rst', True, ((0, 1, 0),), reg=False, mode='r')  # active-high reset
-    en = Signal('en', True, ((0, 1, 0),), reg=False, mode='r')
+    rst = Signal('rst', True, ((0, 1, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')  # active-high reset
+    en = Signal('en', True, ((0, 1, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
     count = Signal('count', False, ((0, 4, 0),), reg=True, mode='rw', rst_if=rst, rst_to=(0,))
-    y = Signal('y', True, ((0, 4, 0),), reg=False, mode='w')
+    y = Signal('y', True, ((0, 4, 0),), reg=False, schedule=ModuloSchedule((1,), 1), mode='w')
     conns = (
         Conn(count, sin[0:1]),
         Conn(sout, count, enable_if=en),  # count <= count+1 when en, otherwise hold
@@ -226,10 +227,10 @@ def test_verilog_dynamic_alt_src_enable_lowers_to_continuous_mux(temp_directory)
 @pytest.mark.parametrize('flavor', ('verilog', 'vhdl'))
 def test_sliced_controls_use_packed_bit_offsets(temp_directory, flavor):
     _require_hdl(flavor)
-    din = Signal('din', True, ((0, 8, 0),), reg=False, mode='r')
-    dout = Signal('dout', True, ((0, 8, 0),), reg=False, mode='w')
-    controls = Signal('controls', True, ((0, 4, 0), (0, 1, 0), (0, 2, 0)), reg=False, mode='r')
-    resets = Signal('resets', True, ((0, 4, 0), (0, 1, 0), (0, 2, 0)), reg=False, mode='r')
+    din = Signal('din', True, ((0, 8, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    dout = Signal('dout', True, ((0, 8, 0),), reg=False, schedule=ModuloSchedule((1,), 1), mode='w')
+    controls = Signal('controls', True, ((0, 4, 0), (0, 1, 0), (0, 2, 0)), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    resets = Signal('resets', True, ((0, 4, 0), (0, 1, 0), (0, 2, 0)), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
     memory_write = Signal(
         'memory',
         False,
@@ -271,13 +272,13 @@ def test_sliced_controls_use_packed_bit_offsets(temp_directory, flavor):
         assert f'dout(7 downto 0) <= memory((({dynamic_offset}) + 7) downto ({dynamic_offset}));' in top
 
     data = {
-        'din': np.array([0, 42, 9, 7, 0], dtype=np.float64),
-        'controls': np.array([[0, 0, 0], [0, 1, 2], [0, 0, 2], [0, 1, 1], [0, 0, 2]], dtype=np.float64),
-        'resets': np.array([[0, 1, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 1, 0]], dtype=np.float64),
+        'din': np.array([0, 42, 9, 7, 0, 0], dtype=np.float64),
+        'controls': np.array([[0, 0, 2], [0, 1, 2], [0, 0, 2], [0, 1, 1], [0, 0, 1], [0, 0, 2]], dtype=np.float64),
+        'resets': np.array([[0, 1, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 1, 0]], dtype=np.float64),
     }
     ref, got = _run_both(fsm, data, 'sliced_control_offsets', path, flavor)
     np.testing.assert_array_equal(got['dout'], ref['dout'])
-    np.testing.assert_array_equal(got['dout'][:, 0], np.array([0, 42, 42, 7, 0], dtype=np.float64))
+    np.testing.assert_array_equal(got['dout'][:, 0], np.array([0, 42, 0, 7, 42, 0], dtype=np.float64))
 
 
 @pytest.mark.parametrize('consumer_first', (False, True))
@@ -399,10 +400,10 @@ def _fifo_fsm(w=8, depth=4):
     siw, sow = _comb_io_signals('incw', inc)
     sir, sor = _comb_io_signals('incr', inc)
 
-    wr_en = Signal('wr_en', True, ((0, 1, 0),), reg=False, mode='r')
-    rd_en = Signal('rd_en', True, ((0, 1, 0),), reg=False, mode='r')
-    din = Signal('din', True, (word,), reg=False, mode='r')
-    dout = Signal('dout', True, (word,), reg=False, mode='w')
+    wr_en = Signal('wr_en', True, ((0, 1, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    rd_en = Signal('rd_en', True, ((0, 1, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    din = Signal('din', True, (word,), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    dout = Signal('dout', True, (word,), reg=False, schedule=ModuloSchedule((depth,), 1), mode='w')
 
     wptr = Signal('wptr', False, ((0, a, 0),), reg=True, mode='rw', rst_to=(0,))
     rptr = Signal('rptr', False, ((0, a, 0),), reg=True, mode='rw', rst_to=(0,))
@@ -439,19 +440,19 @@ def test_sync_fifo(temp_directory, rtl_flavor):
         rtl_flavor,
     )
     # First-word-fall-through: mem[rptr] shows each stored word the cycle before its pop
-    # completes, so the head walks the FIFO in push order over this window.
+    # completes, so the head walks the FIFO in push order over the drain.
     np.testing.assert_array_equal(got['dout'], ref['dout'])
-    np.testing.assert_array_equal(got['dout'][depth - 1 : 2 * depth - 1, 0], pushed)
+    np.testing.assert_array_equal(got['dout'][:depth, 0], pushed)
 
 
 def _dynamic_reset_fsm(w=8, depth=4):
     a = (depth - 1).bit_length()
     word = (0, w, 0)
-    rst = Signal('rst', True, ((0, 1, 0),), reg=False, mode='r')
-    wr_en = Signal('wr_en', True, ((0, 1, 0),), reg=False, mode='r')
-    addr = Signal('addr', True, ((0, a, 0),), reg=False, mode='r')
-    din = Signal('din', True, (word,), reg=False, mode='r')
-    dout = Signal('dout', True, (word,), reg=False, mode='w')
+    rst = Signal('rst', True, ((0, 1, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    wr_en = Signal('wr_en', True, ((0, 1, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    addr = Signal('addr', True, ((0, a, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    din = Signal('din', True, (word,), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    dout = Signal('dout', True, (word,), reg=False, schedule=ModuloSchedule((1,), 1), mode='w')
     mem_w = Signal(
         'mem',
         False,
@@ -504,14 +505,16 @@ def _systolic2x2_fsm():
             logic[f'mac{i}{j}'] = comb
             sin[i, j], sout[i, j] = _comb_io_signals(f'mac{i}{j}', comb)
 
-    ar = [Signal(f'ar{i}', True, ((1, 7, 0),), reg=False, mode='r') for i in range(2)]
-    bc = [Signal(f'bc{j}', True, ((1, 7, 0),), reg=False, mode='r') for j in range(2)]
-    en = Signal('en', True, ((0, 1, 0),), reg=False, mode='r')
+    ar = [Signal(f'ar{i}', True, ((1, 7, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r') for i in range(2)]
+    bc = [Signal(f'bc{j}', True, ((1, 7, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r') for j in range(2)]
+    en = Signal('en', True, ((0, 1, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
     # Only the edge PEs forward operands: areg[i] passes A across row i, breg[j] passes B down col j.
     areg = [Signal(f'areg{i}', False, ((1, 7, 0),), reg=True, mode='rw', rst_to=(0,)) for i in range(2)]
     breg = [Signal(f'breg{j}', False, ((1, 7, 0),), reg=True, mode='rw', rst_to=(0,)) for j in range(2)]
     acc = {ij: Signal(f'acc{ij[0]}{ij[1]}', False, ((1, 18, 0),), reg=True, mode='rw', rst_to=(0,)) for ij in sin}
-    cout = {ij: Signal(f'c{ij[0]}{ij[1]}', True, ((1, 18, 0),), reg=False, mode='w') for ij in sin}
+    cout = {
+        ij: Signal(f'c{ij[0]}{ij[1]}', True, ((1, 18, 0),), reg=False, schedule=ModuloSchedule((1,), 1), mode='w') for ij in sin
+    }
 
     def a_in(i, j):
         return ar[i] if j == 0 else areg[i]  # column 0 from the left edge, else from the left neighbor's register
@@ -619,7 +622,7 @@ def _pair_sum_scheduled_fsm():
     sin_toggle, sout_toggle = _comb_io_signals('toggle', toggle)
 
     inp = Signal('inp', True, ((1, 8, 0),), reg=False, schedule=ModuloSchedule((0,), 2), mode='r')
-    y = Signal('y', True, ((1, 9, 0),), reg=False, schedule=ModuloSchedule((0, 1), 2), mode='w')
+    y = Signal('y', True, ((1, 9, 0),), reg=False, schedule=ModuloSchedule((2, 3), 2), mode='w')
     acc = Signal('acc', False, ((1, 9, 0),), reg=True, mode='rw', rst_to=(0,))
     phase = Signal('phase', False, ((0, 1, 0),), reg=True, mode='rw', rst_to=(0,))
     conns = (
@@ -637,10 +640,11 @@ def test_scheduled_run_pair_sum(temp_directory, rtl_flavor):
     fsm = _pair_sum_scheduled_fsm()
     data = {'inp': np.array([2, -3, 4, 5, -6, 7], dtype=np.float64)}
     expected = np.array([[-1], [9], [1]], dtype=np.float64)
+    tail = 2
 
     ref = FSMEmu(fsm)
     ref.soft_reset()
-    ref_out = ref.run(data, scheduled=True)
+    ref_out = ref.run(data, scheduled=True, extra_steps=tail)
     np.testing.assert_array_equal(ref_out['y'], expected)
 
     path = Path(temp_directory) / rtl_flavor / 'scheduled_pair_sum'
@@ -652,6 +656,6 @@ def test_scheduled_run_pair_sum(temp_directory, rtl_flavor):
     )
     emu.compile(nproc=1)
     emu.soft_reset()
-    got = emu.run(data, scheduled=True)
+    got = emu.run(data, scheduled=True, extra_steps=tail)
     np.testing.assert_array_equal(got['y'], ref_out['y'])
     np.testing.assert_array_equal(got['y'], expected)
