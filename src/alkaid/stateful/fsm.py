@@ -67,14 +67,15 @@ class ModuloSchedule:
         if self.period == 0:
             return t
         t = t - self.bias
+        if t < 0:
+            return -1
         return self.cum_valid_mask[t % self.period] + (t // self.period) * self.cum_valid_mask[-1] - 1
 
     def n_valid_samples_between(self, t0: int, t1: int) -> int:
         "Number of valid steps between t0 (inclusive) and t1 (exclusive)"
         if t1 <= t0:
             return 0
-        i0, i1 = self.t_to_dense_idx(t0), self.t_to_dense_idx(t1)
-        return max(i1 + 1, 0) - max(i0 + 1, 0)
+        return self.t_to_dense_idx(t1 - 1) - self.t_to_dense_idx(t0 - 1)
 
     def dense_idx_to_t(self, idx: int) -> int:
         "idx-th valid step to t"

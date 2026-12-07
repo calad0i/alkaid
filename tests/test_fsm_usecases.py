@@ -550,6 +550,64 @@ def test_systolic_2x2(temp_directory, rtl_flavor):
     np.testing.assert_array_equal(c_emu, A @ B)
 
 
+# --------------------------------------------------------- DSP multiply-add
+
+
+def _dsp_madd_scheduled_fsm():
+    """Pipelined DSP multiply-add y = a*b + c with c skewed by two cycles."""
+    mul = _trace_comb([1, 1], [8, 8], [0, 0], lambda x: quantize(x[0] * x[1], 1, 16, 0))
+    add = _trace_comb([1, 1], [16, 16], [0, 0], lambda x: quantize(x[0] + x[1], 1, 17, 0))
+    sin_mul, sout_mul = _comb_io_signals('mul', mul)
+    sin_add, sout_add = _comb_io_signals('add', add)
+
+    a = Signal('a', True, ((1, 8, 0),), reg=False, schedule=ModuloSchedule((0, 1), 2), mode='r')
+    b = Signal('b', True, ((1, 8, 0),), reg=False, schedule=ModuloSchedule((0, 1), 2), mode='r')
+    c = Signal('c', True, ((1, 16, 0),), reg=False, schedule=ModuloSchedule((2, 3), 2), mode='r')
+    y = Signal('y', True, ((1, 17, 0),), reg=False, schedule=ModuloSchedule((0, 1), 2), mode='w')
+
+    areg = Signal('areg', False, ((1, 8, 0),), reg=True, mode='rw', rst_to=(0,))
+    breg = Signal('breg', False, ((1, 8, 0),), reg=True, mode='rw', rst_to=(0,))
+    mreg = Signal('mreg', False, ((1, 16, 0),), reg=True, mode='rw', rst_to=(0,))
+    creg = Signal('creg', False, ((1, 16, 0),), reg=True, mode='rw', rst_to=(0,))
+    preg = Signal('preg', False, ((1, 17, 0),), reg=True, mode='rw', rst_to=(0,))
+    conns = (
+        Conn(a, areg),
+        Conn(b, breg),
+        Conn(areg, sin_mul[0:1]),
+        Conn(breg, sin_mul[1:2]),
+        Conn(sout_mul, mreg),
+        Conn(c, creg),
+        Conn(mreg, sin_add[0:1]),
+        Conn(creg, sin_add[1:2]),
+        Conn(sout_add, preg),
+        Conn(preg, y),
+    )
+    return FSM({'mul': mul, 'add': add}, conns)
+
+
+def test_scheduled_run_dsp_madd(temp_directory, rtl_flavor):
+    fsm = _dsp_madd_scheduled_fsm()
+    rng = np.random.default_rng(19)
+    a = rng.integers(-64, 64, 6).astype(np.float64)
+    b = rng.integers(-64, 64, 6).astype(np.float64)
+    c = rng.integers(-1024, 1024, 6).astype(np.float64)
+    data = {'a': a, 'b': b, 'c': c}
+    expected = np.concatenate([[0.0], a * b + c])[:, None]
+
+    ref = FSMEmu(fsm)
+    ref.soft_reset()
+    ref_out = ref.run(data, extra_steps=3, scheduled=True)
+    np.testing.assert_array_equal(ref_out['y'], expected)
+
+    path = Path(temp_directory) / rtl_flavor / 'scheduled_dsp_madd'
+    emu = RTLModel(fsm, path, prj_name='dsp_madd_top', flavor=rtl_flavor)
+    emu.compile(nproc=1)
+    emu.soft_reset()
+    got = emu.run(data, extra_steps=3, scheduled=True)
+    np.testing.assert_array_equal(got['y'], ref_out['y'])
+    np.testing.assert_array_equal(got['y'], expected)
+
+
 # -------------------------------------------------------------
 
 
