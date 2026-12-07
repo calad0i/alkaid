@@ -367,7 +367,7 @@ class CombLogic(NamedTuple):
         """the kernel represented by the solution, when applicable."""
         kernel = np.empty(self.shape, dtype=np.float32)
         for i, one_hot in enumerate(np.identity(self.shape[0])):
-            kernel[i] = self(one_hot)
+            kernel[i] = self(one_hot, quantize=False)
         return kernel
 
     @property
