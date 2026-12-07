@@ -362,6 +362,9 @@ class FVariable:
             return f'FVariable({self.low}, {self.high}, {self.step})'
         return f'({self._factor}) FVariable({self.low}, {self.high}, {self.step})'
 
+    def __bool__(self) -> bool:
+        raise TypeError('Converting FVariable to python bool is UB, use np.where(cond, a, b) for branching')
+
     def __neg__(self):
         return self._with(_affine=-self._affine, _factor=-self._factor, renew_id=False)
 
