@@ -12,7 +12,7 @@ pip install alkaid
 
  - `python>=3.10`
  - `numpy>=1.26.4`
- - `quantizers>=1,<2`
+ - `quantizers>=2,<3`
  - Linux x86_64 or macOS ARM64
 
 ### Building from Source
@@ -21,6 +21,7 @@ pip install alkaid
  - `numpy>=2` for the isolated build environment
  - `meson-python>=0.13.1`
  - A C++20 compliant compiler with OpenMP support
+ - zlib with its development files (`zlib-devel` / `zlib1g-dev`)
 
 
 
