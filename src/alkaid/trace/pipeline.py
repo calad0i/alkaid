@@ -1,18 +1,10 @@
 from collections.abc import Sequence
-from math import ceil
 
 import numpy as np
 
 from ..stateful.fsm import FSM, Conn, ModuloSchedule, Signal, _comb_io_signals
 from ..types import CombLogic, Op
 from .passes import canonical_sort, dead_code_elimin
-
-
-def _index_remap(op: Op, idx_map: dict[int, int]) -> Op:
-    if op.opcode == -1:
-        return op
-    addr = tuple(idx_map.get(i, i) for i in op.addr)
-    return Op(addr, op.opcode, op.data, op.qint, op.latency, op.cost)
 
 
 def _split_comb_logic(
@@ -27,13 +19,28 @@ def _split_comb_logic(
 
     comb = canonical_sort(comb)
     latencies = [op.latency for op in comb.ops]
-    _latency = latencies[-1]
-    n_stages = n_stages if n_stages is not None else max(ceil(_latency / latency_cutoff), 1)  # type: ignore
-    assert n_stages > 0, 'Number of stages must be greater than 0.'
-    lat_cutoffs = np.linspace(0, _latency, n_stages + 1)[1:]
-    split_idxs = [0] + np.searchsorted(latencies, lat_cutoffs, side='right').tolist()
+    delays = [op.latency - max((latencies[j] for j in op.input_ids), default=0.0) for op in comb.ops]
+    input_end = max((i + 1 for i, op in enumerate(comb.ops) if op.opcode == -1), default=0)
+
+    if latency_cutoff is None:
+        assert n_stages is not None and n_stages > 0, 'Number of stages must be greater than 0.'
+        lat_cutoffs = np.linspace(0, latencies[-1] if latencies else 0.0, n_stages + 1)[1:]
+        split_idxs = [0] + [max(i, input_end) for i in np.searchsorted(latencies, lat_cutoffs, side='right').tolist()]
+    else:
+        split_idxs = [0]
+        local: dict[int, float] = {}
+        for i, (op, delay) in enumerate(zip(comb.ops, delays)):
+            prev = max((local.get(j, 0.0) for j in op.input_ids), default=0.0)
+            if i >= input_end and delay > 0 and prev > 0 and prev + delay > latency_cutoff:
+                split_idxs.append(i)
+                local = {i: delay}
+            else:
+                local[i] = prev + delay
+        split_idxs.append(len(comb.ops))
+
+    n_stages = len(split_idxs) - 1
     if verbose:
-        print(f'Latency cutoffs for splitting: {lat_cutoffs.tolist()}')
+        print(f'Stage ends at latencies: {[latencies[i - 1] if i > 0 else 0.0 for i in split_idxs[1:]]}')
 
     staged_ops = [comb.ops[i:j] for i, j in zip(split_idxs[:-1], split_idxs[1:])]
 
@@ -59,16 +66,18 @@ def _split_comb_logic(
             _op = comb.ops[gi]
             index_map[gi] = i
             if _op.opcode != 5:
-                ops.append(Op((), -1, (inp_idx,), _op.qint, _op.latency, 0))
+                ops.append(Op((), -1, (inp_idx,), _op.qint, 0, 0))
                 inp_idx += 1
             else:
-                ops.append(_op)  # const copy
+                ops.append(Op((), 5, _op.data, _op.qint, 0, 0))  # const copy
         index_maps.append(index_map)
 
         global_base_idx = split_idxs[ii]
         local_base_idx = len(ext_req_idx[ii])
         for i, op in enumerate(_ops):
-            ops.append(_index_remap(op, index_map))
+            addr = tuple(index_map[j] for j in op.addr)
+            lat = delays[global_base_idx + i] + max((ops[j].latency for j in addr), default=0.0)
+            ops.append(Op(addr, op.opcode, op.data, op.qint, lat, op.cost))
             index_map[global_base_idx + i] = local_base_idx + i
         staged_ops_remap.append(ops)
 
