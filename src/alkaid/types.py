@@ -143,6 +143,7 @@ def _quantize(v: 'T', k: int | bool, i: int, f: int, round_mode: str = 'TRN') ->
 @_quantize.register(int)
 @_quantize.register(np.floating)
 @_quantize.register(np.integer)
+@_quantize.register(np.bool_)
 def _(v, k: int | bool, i: int, f: int, round_mode: str = 'TRN'):
     if round_mode.upper() == 'RND':
         v += 2.0 ** (-f - 1)

@@ -847,12 +847,12 @@ def _ufunc_less_equal(a, b):
     return _elemwise(lambda x, y: x <= y, a, b)
 
 
-@_ufunc(np.bitwise_and, np.logical_and)
+@_ufunc(np.bitwise_and)
 def _ufunc_bitwise_and(a, b):
     return _elemwise(lambda x, y: x & y, a, b)
 
 
-@_ufunc(np.bitwise_or, np.logical_or)
+@_ufunc(np.bitwise_or)
 def _ufunc_bitwise_or(a, b):
     return _elemwise(lambda x, y: x | y, a, b)
 
@@ -865,6 +865,15 @@ def _ufunc_bitwise_xor(a, b):
 @_ufunc(np.invert)
 def _ufunc_bitwise_not(a):
     return _elemwise(lambda x: ~x, a)
+
+
+for _lu, _bu in (
+    (np.logical_and, np.bitwise_and),
+    (np.logical_or, np.bitwise_or),
+    (np.logical_xor, np.bitwise_xor),
+    (np.logical_not, np.invert),
+):
+    _UFUNC[_lu] = lambda *x, _bu=_bu: _bu(*(np.not_equal(v, 0) for v in x))
 
 
 @_ufunc(np.equal)

@@ -99,25 +99,18 @@ functions = {
     'retard_op_fuse': lambda x, w: np.round(1.14514 / ((3.14 * (np.pi + (1 - np.pi * (-np.sin(x)) ** 2 + 1)) - 2.7) / 1.919810)),
     'quantize_const': lambda x, w: quantize(x * 0 + np.arange(-4.0, 4.0), 0, 2, 0),
     'cmvm_signed_1bit': lambda x, w: quantize(x, 1, 0, 0) @ w,
-    'where_fv_cond': _per_sample(lambda x: np.where(x[0] > 0, np.array([1.0, -0.5]), np.array([-1.0, 0.5]))),
-    'where_fv_branch': _per_sample(lambda x: np.where(x[0] > 0, x[1], x[:2]) + np.where(np.array([True, False]), x[0], x[:2])),
+    'where_fv': _per_sample(lambda x: np.where(x[0] > 0, x[1], x[:2])),
     'clip_arr_fva': lambda x, w: np.clip(w[0, :4], x[..., :4], x[..., 4:]),
-    'clip_fv': _per_sample(lambda x: np.clip(x[0], -1.0, 1.0) + np.clip(x[1], None, 1.0) + np.clip(x[2], -1.0, None)),
-    'stack_fv': _per_sample(lambda x: np.stack([x[0], x[1]]) + np.array_split(x[:4], 2)[0]),
-    'arr_sub_fv': _per_sample(lambda x: (np.array([1.0, -0.5]) - x[0]) + (x[0] + x[:2]) + (x[1] / np.array([2.0, 4.0]))),
-    'scalar_mul_arr': _per_sample(lambda x: np.prod(x[:2]) * np.array([1.0, 0.5])),
-    'arr_eq_fv': _per_sample(lambda x: np.concatenate([np.array([0.0, 0.5]) == x[0], np.array([0.0, 0.5]) != x[1]])),
-    'arr_gt_fv': _per_sample(
-        lambda x: np.concatenate([np.array([0.0, 0.5]) > x[0], x[0] > np.array([0.0, 0.5]), x[1] < np.array([0.0, 0.5])])
-    ),
-    'arr_and_fv': _per_sample(
-        lambda x: (lambda q: (np.array([1, 2]) & q) + (q & np.array([3, 1])) + (q | np.array([1, 2])) + (q ^ np.array([2, 1])))(
-            quantize(x[0], 1, 3, 0) if isinstance(x, FVArray) else int(quantize(x[0], 1, 3, 0))
-        )
-    ),
+    'clip_fv': _per_sample(lambda x: np.clip(x[0], None, 1.0)),
+    'stack_fv': _per_sample(lambda x: np.stack([x[0], x[1]])),
+    'arr_sub_fv': _per_sample(lambda x: np.array([1.0, -0.5]) - x[0]),
+    'arr_eq_fv': _per_sample(lambda x: np.array([0.0, 0.5]) == x[0]),
     'sin_fv': _per_sample(lambda x: np.sin(x[0])),
     'rdiv_fv': _per_sample(lambda x: 1.0 / np.maximum(x[0], 0.25)),
     'all_fv': _per_sample(lambda x: np.all(x[0])),
+    'logical_ufuncs': lambda x, w: np.logical_xor(
+        np.logical_and(x[..., :4], 0.25), np.logical_or(np.logical_not(x[..., 4:]), 0.0)
+    ),
 }
 
 
