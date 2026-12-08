@@ -315,7 +315,7 @@ class FVariable:
 
             case 'vmul':
                 qint0, qint1 = self._from[0].qint, self._from[1].qint
-                return cost_lat_mul(qint0, qint1, self.hwconf.adder_size, self.hwconf.carry_size)[1]
+                return cost_lat_mul(qint0, qint1, self.hwconf.adder_size, self.hwconf.carry_size, 6, 5)[1]
 
             case 'lookup':
                 qint_in = self._from[0].qint

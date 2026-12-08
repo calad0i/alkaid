@@ -68,12 +68,15 @@ def cost_lat_add(qint0: QInterval, qint1: QInterval, shift1: int, n_add: int, n_
     return cost, lat
 
 
-def cost_lat_mul(qint0: QInterval, qint1: QInterval, n_add: int, n_accum: int):
+def cost_lat_mul(qint0: QInterval, qint1: QInterval, n_add: int, n_accum: int, LUT_X: int = 6, LUT_Y: int = 5):
+    if sum(qint0.kif) == sum(qint1.kif) == 1:
+        return cost_lat_bin_bitops(qint0, qint0, 0, LUT_X, LUT_Y)
     _min0, _max0 = min(qint0.min, 0), max(qint0.max, 0)
     _min1, _max1 = min(qint1.min, 0), max(qint1.max, 0)
     b0, b1 = iceil_log2((_max0 - _min0) / qint0.step), iceil_log2((_max1 - _min1) / qint1.step)
-    cost1 = b0 * (b1 + n_add - 1) // n_add
-    cost2 = b1 * (b0 + n_add - 1) // n_add
+    v0, v1 = iceil_log2((_max0 - _min0) / qint0.step + 1), iceil_log2((_max1 - _min1) / qint1.step + 1)
+    cost1 = v0 * (v1 + n_add - 1) // n_add
+    cost2 = v1 * (v0 + n_add - 1) // n_add
     cost = min(cost1, cost2)
     lat1 = b0 * ((b1 - 1 + n_accum - 1) // n_accum) * 0.025390625 + 1.09375
     lat2 = b1 * ((b0 - 1 + n_accum - 1) // n_accum) * 0.025390625 + 1.09375
@@ -256,9 +259,9 @@ def cost_lat_op(
             c, l = cost_relu(op.qint, LUT_X, LUT_Y)
         case 3:  # WRAP
             return 0, 0
-        case 4:  # cadd: absorbed if consumer is not add/sub/mux
+        case 4:  # cadd: absorbed if consumer is not output/add/sub/mux
             eff_consumers = _cadd_consumer_width(idx, ops, used_in)
-            if any(cop in (0, 1, 6) for cop in eff_consumers):
+            if any(cop in (-1, 0, 1, 6) for cop in eff_consumers):
                 return cost_cadd(op.qint, op.data[0], op.data[1]), 0
             return 0, 0
         case 5:  # const
@@ -269,7 +272,7 @@ def cost_lat_op(
             return out_bw * (0.5 - 0.36 * sf), 0.5
         case 7:  # mul
             qint0, qint1 = ops[op.addr[0]].qint, ops[op.addr[1]].qint
-            c, l = cost_lat_mul(qint0, qint1, n_add, n_carry)
+            c, l = cost_lat_mul(qint0, qint1, n_add, n_carry, LUT_X, LUT_Y)
         case 8:  # lut
             qint_in = ops[op.addr[0]].qint
             # qint_out = op.qint
