@@ -142,7 +142,7 @@ class ReplayGetItem(ReplayOperationBase):
     handles = (GetItem,)
 
     def call(self, x: FVArray, key) -> FVArray:
-        if isinstance(key, list) and isinstance(key[0], slice):
+        if isinstance(key, list):
             key = tuple(key)
         return x[key]
 
