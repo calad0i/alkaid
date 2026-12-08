@@ -300,7 +300,7 @@ def _check_single_assignment(conns: Sequence[Conn]):
     for name, ws in writes.items():
         ws.sort()
         for (s0, e0, i0), (s1, e1, i1) in zip(ws, ws[1:]):
-            assert e0 < s1, f'Double assignment on {name}[{max(s0, s1)}:{min(e0, e1)}] by conns #{i0} and #{i1}'
+            assert e0 <= s1, f'Double assignment on {name}[{max(s0, s1)}:{min(e0, e1)}] by conns #{i0} and #{i1}'
 
 
 class Buffer(np.ndarray):
