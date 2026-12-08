@@ -303,21 +303,11 @@ def _check_single_assignment(conns: Sequence[Conn]):
             assert e0 <= s1, f'Double assignment on {name}[{max(s0, s1)}:{min(e0, e1)}] by conns #{i0} and #{i1}'
 
 
-class Buffer(np.ndarray):
-    def __new__(cls, sig: Signal, dtype=np.float64):
-        obj = super().__new__(cls, sig.size, dtype)
-        obj._changed = False
-        if sig.rst_to is not None:
-            obj[:] = sig.rst_to
-        return obj
-
-    def __array_finalize__(self, obj):
-        if obj is not None:
-            self._changed = getattr(obj, '_changed', False)
-
-    def __setitem__(self, key, value):
-        super().__setitem__(key, value)
-        self._changed = True
+def _init_buf(sig: Signal) -> np.ndarray:
+    buf = np.empty(sig.size, dtype=np.float64)
+    if sig.rst_to is not None:
+        buf[:] = sig.rst_to
+    return buf
 
 
 def _remove_const_logic(logic: dict[str, CombLogic], conns: Sequence[Conn]) -> tuple[dict[str, CombLogic], tuple[Conn, ...]]:
@@ -535,18 +525,22 @@ class FSMEmu:
         self._init_buffers()
 
     def _init_buffers(self):
-        self.buffers = {sig.name: Buffer(sig, dtype=np.float64) for sig in self.fsm.signals.values()}
+        self.buffers: dict[str, np.ndarray] = {sig.name: _init_buf(sig) for sig in self.fsm.signals.values()}
+        self._last_in: dict[str, np.ndarray] = {}
 
     def _eval_buf(self, name: str):
         if not (name.startswith('INTERNAL_') and name.endswith('_outp')):
             return self.buffers[name]
         base = name.removeprefix('INTERNAL_').removesuffix('_outp')
-        sig_in_name = f'INTERNAL_{base}_inp'
-        val_in = self.buffers[sig_in_name]
-        if not val_in._changed:
+        val_in = self.buffers[f'INTERNAL_{base}_inp']
+        last = self._last_in.get(base)
+        if last is not None and np.array_equal(last, val_in):
             return self.buffers[name]
-        comb = self.fsm.logic[base]
-        self.buffers[name][:] = comb.predict(val_in, n_threads=1, ignore_lookup_oob=True)
+        if last is None:
+            self._last_in[base] = val_in.copy()
+        else:
+            last[:] = val_in
+        self.buffers[name][:] = self.fsm.logic[base].predict(val_in, n_threads=1, ignore_lookup_oob=True)
         return self.buffers[name]
 
     def _get_bias(self, sig: Signal) -> int:
@@ -562,7 +556,7 @@ class FSMEmu:
         rst_val = self.buffers[sig.rst_if.name][sig.rst_if.view[0]]
         return bool(rst_val)  # active-high: reset asserted when the rst_if line is 1
 
-    def _eval_conn(self, conn: Conn, staged: dict[str, Buffer] | None = None):
+    def _eval_conn(self, conn: Conn, staged: dict[str, np.ndarray] | None = None):
         staged = staged if staged is not None else self.buffers
         if self._is_reset(conn.dst):
             return
@@ -575,8 +569,6 @@ class FSMEmu:
                     return  # load-enable hold
                 src_sig = conn.alt_src
         src = self._eval_buf(src_sig.name)
-        if not self.buffers[src_sig.name]._changed:
-            return
         dst = staged[conn.dst.name]
         _bias_src, _bias_dst = self._get_bias(src_sig), self._get_bias(conn.dst)
         s_src = slice(src_sig.view[0] + _bias_src, src_sig.view[1] + _bias_src)
@@ -588,7 +580,7 @@ class FSMEmu:
             self._eval_conn(conn)
 
     def tick(self):
-        staged: dict[str, Buffer] = {sig.name: self.buffers[sig.name].copy() for sig in self.fsm.signals.values() if sig.reg}
+        staged: dict[str, np.ndarray] = {sig.name: self.buffers[sig.name].copy() for sig in self.fsm.signals.values() if sig.reg}
         for conn in self.fsm.reg_conns:
             self._eval_conn(conn, staged)
         for name, buf in staged.items():
@@ -597,13 +589,13 @@ class FSMEmu:
                 self.buffers[name][:] = rst_to
             else:
                 self.buffers[name][:] = buf
-                self.buffers[name]._changed = buf._changed
         self._t += 1
 
     def soft_reset(self):
         for sig in self.fsm.signals.values():
             if sig.reg and sig.rst_to is not None and sig.rst_if is not None and sig.rst_if.exposed:
                 self.buffers[sig.name][:] = sig.rst_to
+        self._last_in.clear()
         self._t = 0
 
     def canonicalize_inp_data(

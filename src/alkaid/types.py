@@ -3,7 +3,7 @@ import json
 import os
 import struct
 from collections.abc import Sequence
-from functools import singledispatch
+from functools import cached_property, singledispatch
 from math import floor
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, TypeVar
@@ -173,15 +173,7 @@ def _iter_sum_terms(op: Op):
         yield addr, bool(op.data[2 * i]), op.data[2 * i + 1]
 
 
-class CombLogic(NamedTuple):
-    """ALIR combinational program.
-
-    `ops` is an SSA-style operation list. Executing each operation populates
-    one buffer element; outputs are selected with `out_idxs`, scaled by
-    `out_shifts`, and negated according to `out_negs`. `lookup_tables` stores
-    the tables referenced by opcode 8 operations when present.
-    """
-
+class _CombLogic(NamedTuple):
     shape: tuple[int, int]
     inp_shifts: list[int]
     out_idxs: list[int]
@@ -191,6 +183,16 @@ class CombLogic(NamedTuple):
     carry_size: int
     adder_size: int
     lookup_tables: 'tuple[LookupTable, ...] | None' = None
+
+
+class CombLogic(_CombLogic):
+    """ALIR combinational program.
+
+    `ops` is an SSA-style operation list. Executing each operation populates
+    one buffer element; outputs are selected with `out_idxs`, scaled by
+    `out_shifts`, and negated according to `out_negs`. `lookup_tables` stores
+    the tables referenced by opcode 8 operations when present.
+    """
 
     def __call__(self, inp: 'list | np.ndarray | tuple | FVArray', quantize=True, debug=False, dump=False):
         """Execute the ALIR program with the pure-Python interpreter.
@@ -526,8 +528,8 @@ class CombLogic(NamedTuple):
             ref_count[i] += 1
         return ref_count
 
-    def to_bytecode(self) -> bytes:
-        """Return the raw bytecode consumed by the C++ ALIR interpreter."""
+    @cached_property
+    def _bytecode(self) -> bytes:
         n_in, n_out = self.shape
         n_ops = len(self.ops)
         n_tables = len(self.lookup_tables) if self.lookup_tables is not None else 0
@@ -583,6 +585,10 @@ class CombLogic(NamedTuple):
 
         return bytes(data)
 
+    def to_bytecode(self) -> bytes:
+        """Return the raw bytecode consumed by the C++ ALIR interpreter."""
+        return self._bytecode
+
     def predict(
         self,
         data: NDArray | Sequence[NDArray],
@@ -621,5 +627,4 @@ class CombLogic(NamedTuple):
             data = np.concatenate([a.reshape(a.shape[0], -1) for a in data], axis=-1)
         if n_threads <= 0:
             n_threads = int(os.environ.get('DA_DEFAULT_THREADS', 0))
-        bin_logic = self.to_bytecode()
-        return alir_interp_run(bin_logic, data, n_threads, dump=dump, ignore_lookup_oob=ignore_lookup_oob)
+        return alir_interp_run(self._bytecode, data, n_threads, dump=dump, ignore_lookup_oob=ignore_lookup_oob)
