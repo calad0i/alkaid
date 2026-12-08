@@ -122,9 +122,9 @@ class Signal:
             _prec0 = self._precisions[i:j]
             _prec1 = self._precisions[i : i + mult]
             n = j - i
-            N = len(self._precisions) - i
+            N = len(self._precisions)
             while N >= i + n:
-                assert _prec0 == self._precisions[i : i + n] and _prec1 == self._precisions[i : i + mult], (
+                assert _prec0 == self._precisions[i : i + n] and (i + mult > N or _prec1 == self._precisions[i : i + mult]), (
                     'Dynamic bias requires repeated patterns in precision'
                 )
                 i += mult
