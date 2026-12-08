@@ -79,12 +79,14 @@ class ReplayReshape(ReplayOperationBase):
     handles = (keras.layers.Reshape, keras.layers.Flatten, Reshape, Ravel)
 
     def call(self, inputs: FVArray) -> FVArray:
-        if isinstance(self.op, (keras.layers.Flatten, Ravel)):
-            return inputs.ravel()
+        if isinstance(self.op, keras.layers.Flatten):
+            return np.reshape(inputs, (inputs.shape[0], -1))  # type: ignore
         elif isinstance(self.op, keras.layers.Reshape):
-            return inputs.reshape(self.op.target_shape)
+            return np.reshape(inputs, (inputs.shape[0], *self.op.target_shape))  # type: ignore
         elif isinstance(self.op, Reshape):
-            return inputs.reshape(self.op.newshape)
+            return np.reshape(inputs, self.op.newshape)  # type: ignore
+        elif isinstance(self.op, Ravel):
+            return np.ravel(inputs)  # type: ignore
         else:
             raise TypeError(f'Unsupported layer type: {type(self.op)}')
 

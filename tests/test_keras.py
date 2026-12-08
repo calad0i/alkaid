@@ -260,8 +260,10 @@ class TestReshape:
             layers.Flatten(),
             layers.Reshape((8, 4)),
             partial(ops.reshape, newshape=(-1, 4)),
+            # (4, 8) -> (16, 2) -> 15 steps of 2
+            lambda x: layers.Conv1D(2, 2)(layers.Reshape((16, 2))(x)),
         ],
-        ids=['Flatten', 'Reshape', 'ops.reshape'],
+        ids=['Flatten', 'Reshape', 'ops.reshape', 'Reshape->Conv1D'],
     )
     def op(self, request):
         return request.param
