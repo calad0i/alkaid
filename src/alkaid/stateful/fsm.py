@@ -583,8 +583,9 @@ class FSMEmu:
         staged: dict[str, np.ndarray] = {sig.name: self.buffers[sig.name].copy() for sig in self.fsm.signals.values() if sig.reg}
         for conn in self.fsm.reg_conns:
             self._eval_conn(conn, staged)
+        resets = {name for name in staged if self._is_reset(self.fsm.signals[name])}
         for name, buf in staged.items():
-            if self._is_reset(self.fsm.signals[name]):
+            if name in resets:
                 rst_to = self.fsm.signals[name].rst_to
                 self.buffers[name][:] = rst_to
             else:
