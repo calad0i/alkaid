@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TypeVar
 
 import numpy as np
+from quantizers import fixed_quantize
 
 from ..types import ALIR_SPEC_VERSION, CombLogic, JSONEncoder, Precision, _quantize
 from .ordering import topo_check_and_sort
@@ -157,12 +158,13 @@ class Signal:
             return self
         r = copy(self)
         r._view = (0, len(self._precisions))
+        r.__dict__.pop('kif', None)
         return r
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Signal):
             return False
-        return self.__dict__ == other.__dict__
+        return {k: v for k, v in self.__dict__.items() if k != 'kif'} == {k: v for k, v in other.__dict__.items() if k != 'kif'}
 
     @property
     def size(self) -> int:
@@ -210,7 +212,12 @@ class Signal:
         assert idx.step is None or idx.step == 1, 'Step is not supported for Signal slicing'
         r = copy(self)
         r._view = (self.view[0] + idx.start, self.view[0] + idx.stop)
+        r.__dict__.pop('kif', None)
         return r
+
+    @cached_property
+    def kif(self) -> np.ndarray:
+        return np.array(self.precisions, dtype=np.int64).reshape(-1, 3).T
 
     @property
     def bitwidths(self) -> tuple[int, ...]:
@@ -303,8 +310,12 @@ def _check_single_assignment(conns: Sequence[Conn]):
             assert e0 <= s1, f'Double assignment on {name}[{max(s0, s1)}:{min(e0, e1)}] by conns #{i0} and #{i1}'
 
 
+def _is_narrowing(src: Signal | None, dst: Signal) -> bool:
+    return src is not None and bool(np.any((src.kif > dst.kif) & (src.kif.sum(0) > 0)))
+
+
 def _init_buf(sig: Signal) -> np.ndarray:
-    buf = np.empty(sig.size, dtype=np.float64)
+    buf = np.zeros(sig.size, dtype=np.float64)
     if sig.rst_to is not None:
         buf[:] = sig.rst_to
     return buf
@@ -527,6 +538,12 @@ class FSMEmu:
     def _init_buffers(self):
         self.buffers: dict[str, np.ndarray] = {sig.name: _init_buf(sig) for sig in self.fsm.signals.values()}
         self._last_in: dict[str, np.ndarray] = {}
+        self._conn_kifs: dict[tuple[int, int], np.ndarray] = {
+            (id(conn), id(src_sig)): conn.dst.kif
+            for conn in self.fsm.comb_conns + self.fsm.reg_conns
+            for src_sig in (conn.src, conn.alt_src)
+            if _is_narrowing(src_sig, conn.dst)
+        }
 
     def _eval_buf(self, name: str):
         if not (name.startswith('INTERNAL_') and name.endswith('_outp')):
@@ -573,7 +590,11 @@ class FSMEmu:
         _bias_src, _bias_dst = self._get_bias(src_sig), self._get_bias(conn.dst)
         s_src = slice(src_sig.view[0] + _bias_src, src_sig.view[1] + _bias_src)
         s_dst = slice(conn.dst.view[0] + _bias_dst, conn.dst.view[1] + _bias_dst)
-        dst[s_dst] = src[s_src]
+        kif = self._conn_kifs.get((id(conn), id(src_sig)))
+        if kif is not None:
+            dst[s_dst] = fixed_quantize(src[s_src], *kif, round_mode='TRN', overflow_mode='WRAP')
+        else:
+            dst[s_dst] = src[s_src]
 
     def eval(self):
         for conn in self.fsm.comb_conns:
@@ -666,7 +687,9 @@ class FSMEmu:
                 else:
                     idx = self._t - t0
                 if idx < len(data[port.name]):
-                    self.buffers[port.name][:] = data[port.name][idx]
+                    self.buffers[port.name][:] = fixed_quantize(
+                        np.ravel(data[port.name][idx]), *port.kif, round_mode='TRN', overflow_mode='WRAP'
+                    )
 
             self.eval()
 
