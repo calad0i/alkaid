@@ -3,6 +3,7 @@ from math import ceil, log2
 import numpy as np
 
 from ....types import CombLogic
+from ..names import hdl_unit_reserved, sanitize_hdl_ident
 from .lookup import lookup_name
 from .ternary import ternary_line
 
@@ -183,6 +184,7 @@ def output_gen(sol: CombLogic, neg_repo: dict[int, tuple[int, str]]):
 
 
 def comb_logic_gen(sol: CombLogic, fn_name: str, print_latency: bool = False, timescale: str | None = None):
+    fn_name = sanitize_hdl_ident(fn_name, flavor='vhdl', reserved=hdl_unit_reserved('vhdl', comb=True))
     inp_bits = sol.inp_kifs.sum()
     out_bits = sol.out_kifs.sum()
 

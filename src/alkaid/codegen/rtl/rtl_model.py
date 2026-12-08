@@ -17,6 +17,7 @@ from ...trace.passes import add_surrogate, dead_code_elimin, fuse_ternary_adders
 from ...trace.pipeline import to_pipeline
 from ...types import CombLogic, Precision
 from ._utils import canon_name, run_make_build, verilator_warn_suppression
+from .names import hdl_unit_reserved, sanitize_hdl_fsm, sanitize_hdl_ident
 
 P_I64 = ctypes.POINTER(ctypes.c_int64)
 P_F64 = ctypes.POINTER(ctypes.c_double)
@@ -267,7 +268,11 @@ class RTLModel:
         assert self._flavor in ('vhdl', 'verilog'), f'Unsupported flavor {flavor}, only vhdl and verilog are supported.'
 
         self._path = Path(path).resolve()
-        self._prj_name = prj_name or canon_name(self._path.stem)
+        self._prj_name = sanitize_hdl_ident(
+            prj_name or canon_name(self._path.stem),
+            flavor=self._flavor,
+            reserved=hdl_unit_reserved(self._flavor),
+        )
         self._print_latency = print_latency
         self.__src_root = Path(__file__).parent
         self._part_name = part_name
@@ -331,6 +336,7 @@ class RTLModel:
         flavor = self._flavor
         suffix = 'v' if flavor == 'verilog' else 'vhd'
         comb_logic_gen_fn = None
+        fsm = sanitize_hdl_fsm(self.fsm, flavor=flavor, top_name=self._prj_name)
         if flavor == 'vhdl':
             assert not xls_opt, 'XLS optimizations are not supported for VHDL codegen.'
             from .vhdl.fsm import fsm_logic_gen, generate_io_wrapper
@@ -341,14 +347,14 @@ class RTLModel:
                 comb_logic_gen_fn = verilog_comb_logic_gen_xls
 
         codes = fsm_logic_gen(
-            self.fsm,
+            fsm,
             self._prj_name,
             print_latency=self._print_latency,
             timescale='`timescale 1 ns / 1 ps',
             comb_logic_gen_fn=comb_logic_gen_fn,
             no_shreg=no_shreg,
         )
-        codes[f'{self._prj_name}_wrapper'] = generate_io_wrapper(self.fsm, self._prj_name)
+        codes[f'{self._prj_name}_wrapper'] = generate_io_wrapper(fsm, self._prj_name)
         for name, code in codes.items():
             with open(self._path / f'src/{name}.{suffix}', 'w') as f:
                 f.write(code)
@@ -362,14 +368,14 @@ class RTLModel:
                 self.__src_root,
                 self._path,
                 self._prj_name,
-                self.fsm,
+                fsm,
                 self._clock_period,
                 self._clock_uncertainty,
                 self._io_delay_minmax,
             )
 
         with open(self._path / 'sim/fsm_config.hh', 'w') as f:
-            f.write(fsm_config_gen(self.fsm, self._prj_name))
+            f.write(fsm_config_gen(fsm, self._prj_name))
 
         shutil.copy(self.__src_root / 'common_source/build_fsm_binder.mk', self._path / 'sim')
         shutil.copy(self.__src_root / 'common_source/fsm_wrapper.hh', self._path / 'sim')

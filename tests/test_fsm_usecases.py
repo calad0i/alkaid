@@ -659,3 +659,38 @@ def test_scheduled_run_pair_sum(temp_directory, rtl_flavor):
     got = emu.run(data, scheduled=True, extra_steps=tail)
     np.testing.assert_array_equal(got['y'], ref_out['y'])
     np.testing.assert_array_equal(got['y'], expected)
+
+
+def test_hdl_identifier_sanitization(temp_directory, rtl_flavor):
+    comb = _trace_comb([0, 0], [8, 8], [0, 0], lambda x: quantize(x[0] + x[1], 0, 9, 0))
+    sin, sout = _comb_io_signals('0-blk_', comb)
+    inp = Signal('0in', True, ((0, 8, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    sig_kw = Signal('module', False, ((0, 8, 0),), reg=False, mode='rw')
+    sig_a = Signal('a-b', False, ((0, 8, 0),), reg=True, mode='rw', rst_to=(0,))
+    sig_b = Signal('a_b', False, ((0, 9, 0),), reg=True, mode='rw', rst_to=(0,))
+    out = Signal('out-put_', True, ((0, 9, 0),), reg=False, schedule=ModuloSchedule((2,), 1), mode='w')
+    fsm = FSM(
+        {'0-blk_': comb},
+        (
+            Conn(inp, sig_kw),
+            Conn(sig_kw, sig_a),
+            Conn(sig_a, sin[0:1]),
+            Conn(inp, sin[1:2]),
+            Conn(sout, sig_b),
+            Conn(sig_b, out),
+        ),
+    )
+
+    path = Path(temp_directory) / rtl_flavor / 'adversarial_names'
+    with pytest.warns(UserWarning):
+        model = RTLModel(fsm, path, prj_name='0-bad-top_', flavor=rtl_flavor)
+        model.compile(nproc=1)
+
+    assert list(model.fsm.logic) == ['0-blk_']
+    x = np.array([3, 7, 11, 5, 9, 2], dtype=np.float64)
+    ref_emu = FSMEmu(fsm)
+    ref_emu.soft_reset()
+    ref = ref_emu.run({'0in': x}, steps=len(x), extra_steps=2)
+    model.soft_reset()
+    got = model.run({'0in': x}, steps=len(x), extra_steps=2)
+    np.testing.assert_array_equal(got['out-put_'], ref['out-put_'])

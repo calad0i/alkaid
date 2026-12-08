@@ -4,6 +4,7 @@ import numpy as np
 
 from ....stateful import FSM, Conn, Signal
 from ....types import Precision
+from ..names import hdl_unit_reserved, sanitize_hdl_fsm, sanitize_hdl_ident
 from ..verilog.io_map import BitMap, gen_io_map
 from .comb import comb_logic_gen
 from .lookup import lookup_source
@@ -168,6 +169,8 @@ def fsm_logic_gen(
     comb_logic_gen_fn=None,
     no_shreg: bool = False,
 ):
+    name = sanitize_hdl_ident(name, flavor='vhdl', reserved=hdl_unit_reserved('vhdl'))
+    fsm = sanitize_hdl_fsm(fsm, flavor='vhdl', top_name=name)
     del timescale
     comb_logic_gen_fn = comb_logic_gen_fn or comb_logic_gen
 
@@ -218,6 +221,8 @@ def gen_io_map_sugar(precs: Sequence[Precision], direction: str, merge: bool):
 
 
 def generate_io_wrapper(fsm: FSM, module_name: str, timescale: str | None = None):
+    module_name = sanitize_hdl_ident(module_name, flavor='vhdl', reserved=hdl_unit_reserved('vhdl'))
+    fsm = sanitize_hdl_fsm(fsm, flavor='vhdl', top_name=module_name)
     del timescale
     ports = fsm.inp_signals + fsm.out_signals
     packed = {sig.name: f'p{i}' for i, sig in enumerate(ports)}
