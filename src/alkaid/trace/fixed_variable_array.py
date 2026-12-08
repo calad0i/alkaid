@@ -45,9 +45,30 @@ def to_raw_arr(obj: T) -> T:
         return [to_raw_arr(x) for x in obj]  # type: ignore
     elif isinstance(obj, dict):
         return {k: to_raw_arr(v) for k, v in obj.items()}  # type: ignore
-    if isinstance(obj, FVArray):
+    if isinstance(obj, (FVArray, FVariable)):
         return np.asarray(obj)  # type: ignore
     return obj
+
+
+def _wrap_fv(x: Any, solver_options: solver_options_t | None, hwconf: HWConfig) -> Any:
+    return FVArray(np.asarray(x), solver_options, hwconf=hwconf) if isinstance(x, FVariable) else x
+
+
+def _wrap_fva(obj: Any, solver_options: solver_options_t | None, hwconf: HWConfig) -> Any:
+    if isinstance(obj, FVArray):
+        return obj
+    if isinstance(obj, np.ndarray):
+        return FVArray(obj, solver_options, hwconf=hwconf)
+    if isinstance(obj, tuple):
+        return tuple(_wrap_fva(x, solver_options, hwconf) for x in obj)
+    if isinstance(obj, list):
+        return [_wrap_fva(x, solver_options, hwconf) for x in obj]
+    return obj
+
+
+def _elemwise(op: Callable, *inputs) -> np.ndarray:
+    arrs = np.broadcast_arrays(*(np.asarray(to_raw_arr(x)).astype(object, copy=False) for x in inputs))
+    return np.array([op(*vals) for vals in zip(*(a.ravel() for a in arrs))]).reshape(arrs[0].shape)
 
 
 def _max_of(a, b):
@@ -208,10 +229,11 @@ class FVArray(np.ndarray):
         if hwconf is None:
             hwconf = next(iter(v for v in _f if isinstance(v, FVariable))).hwconf
         hwconf = HWConfig(*hwconf)
-        for i, v in enumerate(_f):
-            if not isinstance(v, FVariable):
-                v = float(v)
-                _f[i] = FVariable(v, v, 2 ** get_lsb_loc(v), hwconf=hwconf)
+        if not isinstance(vars, cls):
+            for i, v in enumerate(_f):
+                if not isinstance(v, FVariable):
+                    v = float(v)
+                    _f[i] = FVariable(v, v, 2 ** get_lsb_loc(v), hwconf=hwconf)
         obj = np.ndarray.__new__(cls, shape=_arr.shape, dtype=object)
         obj[...] = _arr
         obj.hwconf = hwconf
@@ -228,18 +250,19 @@ class FVArray(np.ndarray):
         self.hwconf = obj.hwconf
 
     def __array_function__(self, func, types, args, kwargs):
-        if func == np.shape:
-            return super().__array_function__(func, types, args, kwargs)
         if func in (np.ones_like, np.zeros_like, np.full_like):
             assert 'dtype' in kwargs, f'{func} requires dtype argument for FVArray'
-            args, kwargs = to_raw_arr(args), to_raw_arr(kwargs)
-            return func(*args, **kwargs)
+            return func(*to_raw_arr(args), **to_raw_arr(kwargs))
         if func in _ARRAY_FN:
-            return _ARRAY_FN[func](*args, **kwargs)
-        args, kwargs = to_raw_arr(args), to_raw_arr(kwargs)
-        return FVArray(func(*args, **kwargs), self.solver_options, hwconf=self.hwconf)
+            args = tuple(_wrap_fv(x, self.solver_options, self.hwconf) for x in args)
+            kwargs = {k: _wrap_fv(v, self.solver_options, self.hwconf) for k, v in kwargs.items()}
+            res = _ARRAY_FN[func](*args, **kwargs)
+        else:
+            res = func(*to_raw_arr(args), **to_raw_arr(kwargs))
+        return res if func is np.histogram else _wrap_fva(res, self.solver_options, self.hwconf)
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        inputs = tuple(_wrap_fv(x, self.solver_options, self.hwconf) for x in inputs)
         if method == 'reduce':
             if ufunc in _UFUNC_REDUCE:
                 axis = kwargs.get('axis', None)
@@ -249,10 +272,10 @@ class FVArray(np.ndarray):
         assert method == '__call__', f'Only __call__ and reduce methods are supported for ufuncs, got {method}'
         if ufunc in _UFUNC:
             kwargs.pop('out', None)
-            return _UFUNC[ufunc](self, ufunc, *inputs, **kwargs)
+            return _wrap_fva(_UFUNC[ufunc](*inputs, **kwargs), self.solver_options, self.hwconf)
         if ufunc in _unary_functions:
-            assert len(inputs) == 1 and inputs[0] is self
-            return self.apply(ufunc)
+            assert len(inputs) == 1 and isinstance(inputs[0], FVArray)
+            return inputs[0].apply(ufunc)
         raise NotImplementedError(f'Unsupported ufunc: {ufunc}')
 
     @classmethod
@@ -407,10 +430,12 @@ class FVArray(np.ndarray):
         def __add__(self, other) -> 'FVArray': ...
         def __sub__(self, other) -> 'FVArray': ...  # type: ignore
         def __mul__(self, other) -> 'FVArray': ...
+        def __truediv__(self, other) -> 'FVArray': ...  # type: ignore
         def __matmul__(self, other) -> 'FVArray': ...
         def __radd__(self, other) -> 'FVArray': ...
         def __rsub__(self, other) -> 'FVArray': ...  # type: ignore
         def __rmul__(self, other) -> 'FVArray': ...
+        def __rtruediv__(self, other) -> 'FVArray': ...  # type: ignore
         def __rmatmul__(self, other) -> 'FVArray': ...
         def __neg__(self) -> 'FVArray': ...
         def __eq__(self, other) -> 'FVArray': ...
@@ -423,16 +448,6 @@ class FVArray(np.ndarray):
         def ravel(self, /, order='C') -> 'FVArray': ...
         def reshape(self, *arg, **kwargs) -> 'FVArray': ...  # type: ignore
         def transpose(self, *axes) -> 'FVArray': ...
-
-    def __truediv__(self, other) -> 'FVArray':  # type: ignore
-        if isinstance(other, FVArray):
-            raise ValueError('Division between FVArrays is not allowed.')
-        return self * (1 / other)
-
-    def __rtruediv__(self, other) -> 'FVArray':
-        if isinstance(other, FVArray):
-            raise ValueError('Division between FVArrays is not allowed.')
-        return self.apply(lambda x: other / x)
 
     @classmethod
     def new(
@@ -657,13 +672,12 @@ _UFUNC_REDUCE[np.bitwise_or] = _np_any
 
 
 @_array_fn(np.clip)
-def _np_clip(a, a_min, a_max, out=None, **kw):
-    fva = next(v for v in (a, a_min, a_max) if isinstance(v, FVArray))
-    _a, _amin, _amax = np.broadcast_arrays(to_raw_arr(a), to_raw_arr(a_min), to_raw_arr(a_max))
-    shape = _a.shape
-    r = np.array([_max_of(v, lo) for v, lo in zip(_a.ravel(), _amin.ravel())])
-    r = np.array([_min_of(v, hi) for v, hi in zip(r, _amax.ravel())])
-    return FVArray(r.reshape(shape), fva.solver_options, hwconf=fva.hwconf)
+def _np_clip(a, a_min=None, a_max=None, out=None, **kw):
+    def _clip_fn(v, lo, hi):
+        v = v if lo is None else _max_of(v, lo)
+        return v if hi is None else _min_of(v, hi)
+
+    return _elemwise(_clip_fn, a, a_min, a_max)
 
 
 @_array_fn(np.einsum)
@@ -696,23 +710,10 @@ def _np_dot(a, b, out=None):
 
 @_array_fn(np.where)
 def _np_where(condition, x=None, y=None):
-    fva = next(v for v in (condition, x, y) if isinstance(v, FVArray))
     assert x is not None and y is not None, 'Only 3-arg version of np.where is supported'
     if isinstance(condition, FVArray):
-        cond_fva = condition.to_bool('any')
-        _cond, _x, _y = np.broadcast_arrays(
-            np.asarray(cond_fva),
-            np.asarray(x) if isinstance(x, FVArray) else x,
-            np.asarray(y) if isinstance(y, FVArray) else y,
-        )
-        shape = _cond.shape
-        r = [c.msb_mux(xv, yv) for c, xv, yv in zip(_cond.ravel(), _x.ravel(), _y.ravel())]
-        return FVArray(np.array(r).reshape(shape), fva.solver_options, hwconf=fva.hwconf)
-    return FVArray(
-        np.where(condition, to_raw_arr(x), to_raw_arr(y)),
-        fva.solver_options,
-        hwconf=fva.hwconf,
-    )
+        return _elemwise(lambda c, xv, yv: c.msb_mux(xv, yv), condition.to_bool('any'), x, y)
+    return np.where(condition, to_raw_arr(x), to_raw_arr(y))
 
 
 @_array_fn(np.searchsorted)
@@ -742,20 +743,27 @@ def _np_count_nonzero(a, axis=None, keepdims=False):
     return np.sum(a.to_bool('any'), axis=axis, keepdims=keepdims)
 
 
-@_ufunc(np.add, np.subtract, np.multiply, np.true_divide, np.negative)
-def _ufunc_elementwise(arr: FVArray, ufunc, *inputs, **kwargs):
-    return FVArray(ufunc(*(to_raw_arr(x) for x in inputs), **kwargs), arr.solver_options, hwconf=arr.hwconf)
+for _u in (np.add, np.subtract, np.multiply, np.negative):
+    _UFUNC[_u] = lambda *x, _u=_u: _u(*to_raw_arr(x))
 
 
-@_ufunc(np.maximum, np.minimum)
-def _ufunc_minmax(arr: FVArray, ufunc, *inputs, **kwargs):
-    op = _max_of if ufunc is np.maximum else _min_of
-    a, b = np.broadcast_arrays(to_raw_arr(inputs[0]), to_raw_arr(inputs[1]))
-    shape = a.shape
-    r = np.empty(a.size, dtype=object)
-    for i in range(a.size):
-        r[i] = op(a.ravel()[i], b.ravel()[i])
-    return FVArray(r.reshape(shape), arr.solver_options, hwconf=arr.hwconf)
+@_ufunc(np.true_divide)
+def _ufunc_true_divide(a, b):
+    if isinstance(b, FVArray):
+        if isinstance(a, FVArray):
+            raise ValueError('Division between FVArrays is not allowed.')
+        return b.apply(lambda x: a / x)
+    return np.true_divide(to_raw_arr(a), to_raw_arr(b))
+
+
+@_ufunc(np.maximum)
+def _ufunc_maximum(a, b):
+    return _elemwise(_max_of, a, b)
+
+
+@_ufunc(np.minimum)
+def _ufunc_minimum(a, b):
+    return _elemwise(_min_of, a, b)
 
 
 def _matmul(a: FVArray, b) -> FVArray:
@@ -794,143 +802,109 @@ def _rmatmul(a: 'FVArray', other) -> 'FVArray':
 
 
 @_ufunc(np.matmul)
-def _ufunc_matmul(arr: FVArray, ufunc, *inputs, **kwargs):
-    a, b = inputs
-    if isinstance(a, FVArray):
-        return _matmul(a, b)
-    return _rmatmul(b, a)
+def _ufunc_matmul(a, b):
+    return _matmul(a, b) if isinstance(a, FVArray) else _rmatmul(b, a)
 
 
 @_ufunc(np.power)
-def _ufunc_power(arr: FVArray, ufunc, *inputs, **kwargs):
-    base, exp = inputs
+def _ufunc_power(base, exp):
     if isinstance(exp, (int, float, np.integer, np.floating)):
         _exp = int(exp)
         if _exp == exp and _exp >= 0:
-            return FVArray(to_raw_arr(base) ** _exp, arr.solver_options, hwconf=arr.hwconf)
+            return to_raw_arr(base) ** _exp
     if isinstance(base, FVArray):
         return base.apply(lambda x: x**exp)
     raise NotImplementedError(f'Unsupported power: base={type(base)}, exp={type(exp)}')
 
 
 @_ufunc(np.abs, np.absolute)
-def _ufunc_abs(arr: FVArray, ufunc, *inputs, **kwargs):
-    r = np.array([v.__abs__() for v in np.asarray(arr).ravel()])
-    return FVArray(r.reshape(arr.shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_abs(a):
+    return _elemwise(abs, a)
 
 
 @_ufunc(np.square)
-def _ufunc_square(arr: FVArray, ufunc, *inputs, **kwargs):
-    return arr**2
+def _ufunc_square(a):
+    return a**2
 
 
 @_ufunc(np.greater)
-def _ufunc_greater(arr: FVArray, ufunc, *inputs, **kwargs):
-    a, b = np.broadcast_arrays(to_raw_arr(inputs[0]), to_raw_arr(inputs[1]))
-    shape = a.shape
-    r = np.array([av > bv for av, bv in zip(a.ravel(), b.ravel())])
-    return FVArray(r.reshape(shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_greater(a, b):
+    return _elemwise(lambda x, y: x > y, a, b)
 
 
 @_ufunc(np.less)
-def _ufunc_less(arr: FVArray, ufunc, *inputs, **kwargs):
-    a, b = np.broadcast_arrays(to_raw_arr(inputs[0]), to_raw_arr(inputs[1]))
-    shape = a.shape
-    r = np.array([av < bv for av, bv in zip(a.ravel(), b.ravel())])
-    return FVArray(r.reshape(shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_less(a, b):
+    return _elemwise(lambda x, y: x < y, a, b)
 
 
 @_ufunc(np.greater_equal)
-def _ufunc_greater_equal(arr: FVArray, ufunc, *inputs, **kwargs):
-    a, b = np.broadcast_arrays(to_raw_arr(inputs[0]), to_raw_arr(inputs[1]))
-    shape = a.shape
-    r = np.array([av >= bv for av, bv in zip(a.ravel(), b.ravel())])
-    return FVArray(r.reshape(shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_greater_equal(a, b):
+    return _elemwise(lambda x, y: x >= y, a, b)
 
 
 @_ufunc(np.less_equal)
-def _ufunc_less_equal(arr: FVArray, ufunc, *inputs, **kwargs):
-    a, b = np.broadcast_arrays(to_raw_arr(inputs[0]), to_raw_arr(inputs[1]))
-    shape = a.shape
-    r = np.array([av <= bv for av, bv in zip(a.ravel(), b.ravel())])
-    return FVArray(r.reshape(shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_less_equal(a, b):
+    return _elemwise(lambda x, y: x <= y, a, b)
 
 
 @_ufunc(np.bitwise_and, np.logical_and)
-def _ufunc_bitwise_and(arr: FVArray, ufunc, *inputs, **kwargs):
-    a, b = np.broadcast_arrays(to_raw_arr(inputs[0]), to_raw_arr(inputs[1]))
-    shape = a.shape
-    r = np.array([av & bv for av, bv in zip(a.ravel(), b.ravel())])
-    return FVArray(r.reshape(shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_bitwise_and(a, b):
+    return _elemwise(lambda x, y: x & y, a, b)
 
 
 @_ufunc(np.bitwise_or, np.logical_or)
-def _ufunc_bitwise_or(arr: FVArray, ufunc, *inputs, **kwargs):
-    a, b = np.broadcast_arrays(to_raw_arr(inputs[0]), to_raw_arr(inputs[1]))
-    shape = a.shape
-    r = np.array([av | bv for av, bv in zip(a.ravel(), b.ravel())])
-    return FVArray(r.reshape(shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_bitwise_or(a, b):
+    return _elemwise(lambda x, y: x | y, a, b)
 
 
 @_ufunc(np.bitwise_xor)
-def _ufunc_bitwise_xor(arr: FVArray, ufunc, *inputs, **kwargs):
-    a, b = np.broadcast_arrays(to_raw_arr(inputs[0]), to_raw_arr(inputs[1]))
-    shape = a.shape
-    r = np.array([av ^ bv for av, bv in zip(a.ravel(), b.ravel())])
-    return FVArray(r.reshape(shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_bitwise_xor(a, b):
+    return _elemwise(lambda x, y: x ^ y, a, b)
 
 
 @_ufunc(np.invert)
-def _ufunc_bitwise_not(arr: FVArray, ufunc, *inputs, **kwargs):
-    r = np.array([~av for av in np.asarray(arr).ravel()])
-    return FVArray(r.reshape(arr.shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_bitwise_not(a):
+    return _elemwise(lambda x: ~x, a)
 
 
 @_ufunc(np.equal)
-def _ufunc_equal(arr: FVArray, ufunc, *inputs, **kwargs):
-    a, b = np.broadcast_arrays(to_raw_arr(inputs[0]), to_raw_arr(inputs[1]))
-    shape = a.shape
-    r = np.array([av._eq(bv) for av, bv in zip(a.ravel(), b.ravel())])
-    return FVArray(r.reshape(shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_equal(a, b):
+    return _elemwise(lambda x, y: x._eq(y) if isinstance(x, FVariable) else y._eq(x), a, b)
 
 
 @_ufunc(np.not_equal)
-def _ufunc_not_equal(arr: FVArray, ufunc, *inputs, **kwargs):
-    a, b = np.broadcast_arrays(to_raw_arr(inputs[0]), to_raw_arr(inputs[1]))
-    shape = a.shape
-    r = np.array([av._ne(bv) for av, bv in zip(a.ravel(), b.ravel())])
-    return FVArray(r.reshape(shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_not_equal(a, b):
+    return _elemwise(lambda x, y: x._ne(y) if isinstance(x, FVariable) else y._ne(x), a, b)
 
 
 @_ufunc(np.signbit)
-def _ufunc_signbit(arr: FVArray, ufunc, *inputs, **kwargs):
-    r = np.array([v.is_negative() for v in np.asarray(arr).ravel()])
-    return FVArray(r.reshape(arr.shape), arr.solver_options, hwconf=arr.hwconf)
+def _ufunc_signbit(a):
+    return _elemwise(lambda v: v.is_negative(), a)
 
 
 @_ufunc(np.sign)
-def _ufunc_sign(arr: FVArray, ufunc, *inputs, **kwargs):
-    not_zero = arr.to_bool('any')
+def _ufunc_sign(a: FVArray):
+    not_zero = a.to_bool('any')
     mask = not_zero + not_zero * 2
-    ret: FVArray = (1 - 2 * np.signbit(arr)) & mask  # type: ignore
+    ret: FVArray = (1 - 2 * np.signbit(a)) & mask  # type: ignore
     return ret.quantize(1, 1, 0)
 
 
 @_ufunc(np.floor)
-def _ufunc_floor(arr: FVArray, ufunc, *inputs, **kwargs):
-    if isinstance(arr, RetardedFVArray):
-        return arr.apply(np.floor).quantize()
-    _k, _i, _ = arr.kif
+def _ufunc_floor(a: FVArray):
+    if isinstance(a, RetardedFVArray):
+        return a.apply(np.floor).quantize()
+    _k, _i, _ = a.kif
     _i = np.maximum(_i + 1, 1)
-    return arr.quantize(_k, _i, 0, round_mode='TRN')
+    return a.quantize(_k, _i, 0, round_mode='TRN')
 
 
 @_ufunc(np.ceil)
-def _ufunc_ceil(arr: FVArray, ufunc, *inputs, **kwargs):
-    if isinstance(arr, RetardedFVArray):
-        return arr.apply(np.ceil).quantize()
-    _floor = np.floor(arr)
-    return np.where(arr.quantize(k=0, i=0), _floor + 1, _floor)
+def _ufunc_ceil(a: FVArray):
+    if isinstance(a, RetardedFVArray):
+        return a.apply(np.ceil).quantize()
+    _floor = np.floor(a)
+    return np.where(a.quantize(k=0, i=0), _floor + 1, _floor)
 
 
 @_array_fn(np.round)

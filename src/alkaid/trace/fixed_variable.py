@@ -365,12 +365,29 @@ class FVariable:
     def __bool__(self) -> bool:
         raise TypeError('Converting FVariable to python bool is UB, use np.where(cond, a, b) for branching')
 
+    def __array_function__(self, func, types, args, kwargs) -> Any:
+        from .fixed_variable_array import FVArray
+
+        if any(issubclass(t, FVArray) for t in types):
+            return NotImplemented
+        return FVArray(np.asarray(self), hwconf=self.hwconf).__array_function__(func, types, args, kwargs)
+
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs) -> Any:
+        from .fixed_variable_array import FVArray
+
+        if any(isinstance(x, FVArray) for x in inputs):
+            return NotImplemented
+        res = FVArray(np.asarray(self), hwconf=self.hwconf).__array_ufunc__(ufunc, method, *inputs, **kwargs)
+        return res.item() if type(res) is FVArray and res.ndim == 0 else res
+
     def __neg__(self):
         return self._with(_affine=-self._affine, _factor=-self._factor, renew_id=False)
 
     def __add__(self, other: 'FVariable|float|int') -> 'FVariable':
         if other is None:
             return self
+        if isinstance(other, np.ndarray):
+            return NotImplemented  # type: ignore[return-value]
         if not isinstance(other, FVariable):
             # other = self.from_const(other, hwconf=self.hwconf, _factor=self._factor)
             return self._const_add(other)
@@ -435,10 +452,17 @@ class FVariable:
         return self + (-other)
 
     def __truediv__(self, other: 'int|float'):
+        if isinstance(other, np.ndarray):
+            return NotImplemented
         assert not isinstance(other, FVariable), 'Division by variable is not supported'
         return self * (1 / other)
 
+    def __rtruediv__(self, other: 'float|int'):
+        return self.__array_ufunc__(np.true_divide, '__call__', other, self)
+
     def __mul__(self, other: 'FVariable|int|float') -> 'FVariable':
+        if isinstance(other, np.ndarray):
+            return NotImplemented  # type: ignore
         if isinstance(other, FVariable):
             if self.high == self.low:
                 return other * self.low
@@ -776,6 +800,8 @@ class FVariable:
 
     def __gt__(self, other: 'FVariable|float|int'):
         """Get a variable that is 1 if this variable is greater than other, else 0."""
+        if isinstance(other, np.ndarray):
+            return NotImplemented
         if not isinstance(other, FVariable) or other.opr == 'const':
             _other = float(other) if not isinstance(other, FVariable) else other.low
             _other_align = ceil(_other / self.step) * self.step
@@ -787,6 +813,8 @@ class FVariable:
 
     def __lt__(self, other: 'FVariable|float|int'):
         """Get a variable that is 1 if this variable is less than other, else 0."""
+        if isinstance(other, np.ndarray):
+            return NotImplemented
         if not isinstance(other, FVariable) or other.opr == 'const':
             _other = float(other) if not isinstance(other, FVariable) else other.low
             _other_align = ceil(_other / self.step) * self.step
@@ -982,16 +1010,22 @@ class FVariable:
         return FVariable(*qint, hwconf=self.hwconf, opr='bit_binary', _data=_data, _from=(self, other), _factor=abs(self._factor))
 
     def __and__(self, other: 'FVariable|float|int'):
+        if isinstance(other, np.ndarray):
+            return NotImplemented
         if not isinstance(other, FVariable):
             other = FVariable.from_const(other, hwconf=self.hwconf)
         return self.binary_bit_op(other, 'and')
 
     def __or__(self, other: 'FVariable|float|int'):
+        if isinstance(other, np.ndarray):
+            return NotImplemented
         if not isinstance(other, FVariable):
             other = FVariable.from_const(other, hwconf=self.hwconf)
         return self.binary_bit_op(other, 'or')
 
     def __xor__(self, other: 'FVariable|float|int'):
+        if isinstance(other, np.ndarray):
+            return NotImplemented
         if not isinstance(other, FVariable):
             other = FVariable.from_const(other, hwconf=self.hwconf)
         return self.binary_bit_op(other, 'xor')
