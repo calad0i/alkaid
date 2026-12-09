@@ -539,6 +539,8 @@ class FVariable:
         return self * other
 
     def __pow__(self, other) -> 'FVariable':
+        if isinstance(other, np.ndarray):
+            return NotImplemented  # type: ignore
         _power = int(other)
         assert _power == other, 'Power must be an integer'
         assert _power >= 0, 'Power must be non-negative'

@@ -808,10 +808,15 @@ def _ufunc_matmul(a, b):
 
 @_ufunc(np.power)
 def _ufunc_power(base, exp):
-    if isinstance(exp, (int, float, np.integer, np.floating)):
-        _exp = int(exp)
-        if _exp == exp and _exp >= 0:
-            return to_raw_arr(base) ** _exp
+    if not isinstance(exp, FVArray):
+        _exp = np.asarray(exp)
+        k = _exp.dtype.kind
+        if (
+            k in 'bu'
+            or (k == 'i' and np.all(_exp >= 0))
+            or (k == 'f' and np.all(np.isfinite(_exp) & (_exp >= 0) & (_exp == np.floor(_exp))))
+        ):
+            return to_raw_arr(base) ** _exp.astype(int)
     if isinstance(base, FVArray):
         return base.apply(lambda x: x**exp)
     raise NotImplementedError(f'Unsupported power: base={type(base)}, exp={type(exp)}')

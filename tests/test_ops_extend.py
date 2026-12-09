@@ -21,6 +21,7 @@ functions = {
     'einsum0': lambda x, w: np.einsum('...i,...i->...i', x[..., :4], x[..., 4:]),
     'einsum1': lambda x, w: np.einsum('...ij,...jk->...ik', x.reshape(-1, 4, 2), x.reshape(-1, 2, 4)),
     'power': lambda x, w: x**2,
+    'pow_arr': lambda x, w: quantize(x[..., :4], 1, 2, 1) ** np.arange(4),
     'cmvm0': lambda x, w: np.einsum('...i,ij->...j', x, w),
     'cmvm1': lambda x, w: np.einsum('...i,ij->...', x, w),
     'cmvm2': lambda x, w: x @ w,
