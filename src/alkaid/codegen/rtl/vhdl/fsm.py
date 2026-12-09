@@ -149,7 +149,7 @@ def _register_process(fsm: FSM) -> str:
     end process;"""
 
 
-def _header(fsm: FSM, entity: str, pad: bool) -> str:
+def _header(fsm: FSM, entity: str, pad: bool, attributes: Sequence[str] = ()) -> str:
     def width(sig: Signal) -> int:
         return sig.size * sum(_padded_prec(sig.precisions)) if pad else sig.width
 
@@ -159,10 +159,11 @@ def _header(fsm: FSM, entity: str, pad: bool) -> str:
     ports += [f'{sig.name}: out std_logic_vector({width(sig) - 1} downto 0)' for sig in fsm.out_signals if pad or sig.width]
     if not ports:
         return f'entity {entity} is\nend entity {entity};'
+    decls = ''.join(f'\n    {decl}' for decl in attributes)
     ports_str = ';\n    '.join(ports)
     return f"""entity {entity} is port(
     {ports_str}
-);
+);{decls}
 end entity {entity};"""
 
 
@@ -183,11 +184,14 @@ def fsm_logic_gen(
     for sig in fsm.internal_signals:
         init = f' := {_rst_literal(sig)}' if sig.reg and sig.rst_to is not None else ''
         declarations.append(f'signal {sig.name}: std_logic_vector({sig.width - 1} downto 0){init};')
-    if no_shreg:
-        regs = [sig for sig in fsm.signals.values() if sig.reg]
-        if regs:
-            declarations.append('attribute shreg_extract: string;')
-            declarations += [f'attribute shreg_extract of {sig.name}: signal is "no";' for sig in regs]
+    # VHDL takes a port's attribute specification in its entity only, and the architecture sees the entity's declarations.
+    port_regs = [sig for sig in fsm.out_signals if sig.reg]
+    internal_regs = [sig for sig in fsm.internal_signals if sig.reg]
+    port_attributes: list[str] = []
+    if no_shreg and (port_regs or internal_regs):
+        (port_attributes if port_regs else declarations).append('attribute shreg_extract: string;')
+        port_attributes.extend(f'attribute shreg_extract of {sig.name}: signal is "no";' for sig in port_regs)
+        declarations.extend(f'attribute shreg_extract of {sig.name}: signal is "no";' for sig in internal_regs)
 
     instances = [
         f'inst_{logic}: entity work.{logic} port map(model_inp=>INTERNAL_{logic}_inp, model_out=>INTERNAL_{logic}_outp);'
@@ -208,7 +212,7 @@ def fsm_logic_gen(
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
-{_header(fsm, name, False)}
+{_header(fsm, name, False, port_attributes)}
 
 architecture rtl of {name} is
     {decls}

@@ -161,26 +161,24 @@ def _padded_prec(prec: Sequence[Precision]) -> Precision:
     return Precision(bool(kif[0]), int(kif[1]), int(kif[2]))
 
 
-def _to_def_str(sig: Signal, pad=False, force_wire: bool = False) -> str:
+def _to_def_str(sig: Signal, pad=False, force_wire: bool = False, port: str | None = None) -> str:
     if not pad:
         width = sig.width
     else:
         width = sig.size * sum(_padded_prec(sig.precisions))
-    if sig.reg and not force_wire:
-        _type = 'reg' if not sig.attrs else f'{sig.attrs} reg'
-    else:
-        _type = 'wire' if not sig.attrs else f'{sig.attrs} wire'
+    kind = 'reg' if sig.reg and not force_wire else 'wire'
+    _type = ' '.join(filter(None, (sig.attrs, port, kind)))
     return f'{_type} [{width - 1}:0] {sig.name}'
 
 
 def to_header(fsm: FSM, name: str, pad: bool):
-    inputs = [f'input {_to_def_str(sig, pad)}' for sig in fsm.inp_signals if pad or sig.width]
+    inputs = [_to_def_str(sig, pad, port='input') for sig in fsm.inp_signals if pad or sig.width]
 
     need_clk = any(sig.reg for sig in fsm.signals.values())
     if need_clk:
         inputs = ['input clk'] + inputs
 
-    outputs = [f'output {_to_def_str(sig, pad, force_wire=pad)}' for sig in fsm.out_signals if pad or sig.width]
+    outputs = [_to_def_str(sig, pad, force_wire=pad, port='output') for sig in fsm.out_signals if pad or sig.width]
 
     io_defs = ',\n    '.join(inputs + outputs)
     module_header = f'module {name} (\n    {io_defs}\n);' if io_defs else f'module {name} ();'
