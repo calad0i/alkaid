@@ -741,12 +741,11 @@ class FVariable:
         if self.opr == 'const':
             return b if self.low == 0 else a
         if self.opr == 'wrap':
-            k, i, _ = self.kif
-            k0, i0, _ = self._from[0].kif
-            _factor = self._factor * abs(self._from[0]._factor)
-            _factor0 = self._from[0]._factor
-            if k + i == k0 + i0 + log2(abs(_factor / _factor0)):
-                return self._from[0].msb_mux(a, b, qint=qint)
+            if self._factor > 0 or (self.low == -self.step and self.high == 0):
+                k, i, _ = self.kif
+                k0, i0, _ = self._from[0].kif
+                if k + i == k0 + i0 + log2(abs(self._factor)):
+                    return self._from[0].msb_mux(a, b, qint=qint)
 
         _factor = abs(a._factor)
 

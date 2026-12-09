@@ -76,6 +76,7 @@ functions = {
         u.to_bool('all') if isinstance(u := np.maximum(quantize(x, 0, 3, 0), 5), FVArray) else (u == 7).astype(float)
     ),
     'abs_neg_pow2_const': lambda x, w: np.abs(x * 0 - 2.0 ** np.arange(-2, 6)),
+    'abs_neg_wrap': lambda x, w: np.abs(-quantize(quantize(x + np.arange(-4.0, 4.0), 1, 3, 1), 1, 2, 0)),
     'bit_xor_ones': lambda x, w: (
         (quantize(x, 0, 2, 0) if isinstance(x, FVArray) else quantize(x, 0, 2, 0).astype(int)) ^ np.array([7, -1] * 4)
     ),
