@@ -156,7 +156,7 @@ CombLogicResult to_solution(const DAState &state, bool partial) {
 
             if (sub0) {
                 int64_t s = shift0 - shift1;
-                qint = qint_add(qint1, qint0, s, sub1 != 0, sub0 != 0);
+                qint = qint_add(qint1, qint0, s, false, sub1 == 0);
                 auto [dcost, dlat] = cost_add(qint1, qint0, s);
                 float lat = std::max(lat0, lat1) + dlat;
                 op = Op{id1, id0, 1 ^ sub1, s, qint, lat, dcost};
@@ -164,7 +164,7 @@ CombLogicResult to_solution(const DAState &state, bool partial) {
             }
             else {
                 int64_t s = shift1 - shift0;
-                qint = qint_add(qint0, qint1, s, sub0 != 0);
+                qint = qint_add(qint0, qint1, s, false, sub1 != 0);
                 auto [dcost, dlat] = cost_add(qint0, qint1, s);
                 float lat = std::max(lat0, lat1) + dlat;
                 op = Op{id0, id1, sub1, s, qint, lat, dcost};

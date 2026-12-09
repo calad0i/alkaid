@@ -54,4 +54,7 @@ def test_cmvm_solve(kernel, method0, method1, hard_dc, decompose_dc, search_all_
 
     c0, c1 = tuple(_fast_optimize(stage, False) for stage in sol)
 
-    np.testing.assert_allclose(c0.kernel @ c1.kernel, kernel)
+    assert all(q0 == q1 for idx, q0, q1 in zip(sol[0].out_idxs, sol[0].out_qint, sol[1].inp_qint) if idx >= 0)
+
+    x = np.random.randint(-128, 128, (32, kernel.shape[0])).astype(np.float64)
+    np.testing.assert_equal(c1.predict(c0.predict(x, n_threads=1), n_threads=1), x @ kernel.astype(np.float64))

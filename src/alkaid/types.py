@@ -422,12 +422,17 @@ class CombLogic(_CombLogic):
 
     @property
     def inp_qint(self):
-        """Quantization intervals of the input elements."""
+        """Quantization intervals of the input elements, before `inp_shifts` are applied."""
         qints = [QInterval(0.0, 0.0, 1.0) for _ in range(self.shape[0])]
         for op in self.ops:
             if op.opcode != -1:
                 continue
-            qints[op.data[0]] = op.qint
+            shift = int(self.inp_shifts[op.data[0]])
+            if shift == 0:
+                qints[op.data[0]] = op.qint
+            else:
+                sf = 2.0**-shift
+                qints[op.data[0]] = QInterval(op.qint.min * sf, op.qint.max * sf, op.qint.step * sf)
         return qints
 
     @property

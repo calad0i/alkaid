@@ -67,7 +67,7 @@ Pair idx_wmc(const DAState &state) {
     for (const auto &kv : state.freq_stat) {
         auto &k = kv.first;
         auto [_accum, n_overlap, _tail] =
-            overlap_counts(state.ops[k.id0].qint, state.ops[k.id1].qint, state.ops[k.id1].data);
+            overlap_counts(state.ops[k.id0].qint, state.ops[k.id1].qint, k.shift);
         int64_t score = int64_t(kv.second) * n_overlap;
         if (score >= max_score) {
             max_score = score;
@@ -83,7 +83,7 @@ Pair idx_wmc_dc(const DAState &state, bool absolute) {
     for (const auto &kv : state.freq_stat) {
         auto &k = kv.first;
         auto [_accum, n_overlap, _tail] =
-            overlap_counts(state.ops[k.id0].qint, state.ops[k.id1].qint, state.ops[k.id1].data);
+            overlap_counts(state.ops[k.id0].qint, state.ops[k.id1].qint, k.shift);
         float lat0 = state.ops[k.id0].latency;
         float lat1 = state.ops[k.id1].latency;
         float score = kv.second * n_overlap - 256 * std::abs(lat0 - lat1);

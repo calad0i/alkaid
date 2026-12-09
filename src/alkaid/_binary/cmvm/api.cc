@@ -65,6 +65,7 @@ PipelineResult _cmvm(
         inp_latencies = latencies_in;
     }
 
+    const bool latency_constrained = hard_dc >= 0;
     float min_lat = std::numeric_limits<float>::infinity();
     if (hard_dc >= 0)
         min_lat = minimal_latency(kernel, qintervals, inp_latencies);
@@ -82,7 +83,7 @@ PipelineResult _cmvm(
 
     CombLogicResult sol0, sol1;
     while (true) {
-        if (decompose_dc < 0 && hard_dc >= 0) {
+        if (decompose_dc < 0 && latency_constrained) {
             if (method0 != "dummy") {
                 method0 = "wmc-dc";
                 method1 = "wmc-dc";
@@ -99,12 +100,18 @@ PipelineResult _cmvm(
         std::vector<float> latencies0;
         std::vector<QInterval> qintervals0;
         float max_lat0 = 0.0;
-        for (auto idx : sol0.out_idxs) {
+        for (size_t i_out = 0; i_out < sol0.out_idxs.size(); ++i_out) {
+            int64_t idx = sol0.out_idxs[i_out];
             float lat = (idx >= 0) ? sol0.ops[idx].latency : 0.0;
             latencies0.push_back(lat);
             max_lat0 = std::max(max_lat0, lat);
             if (idx >= 0) {
-                qintervals0.push_back(sol0.ops[idx].qint);
+                const QInterval &q = sol0.ops[idx].qint;
+                float sf = std::ldexp(1.0f, static_cast<int>(sol0.out_shifts[i_out]));
+                if (sol0.out_negs[i_out])
+                    qintervals0.push_back(QInterval{-q.max * sf, -q.min * sf, q.step * sf});
+                else
+                    qintervals0.push_back(QInterval{q.min * sf, q.max * sf, q.step * sf});
             }
             else {
                 qintervals0.push_back(QInterval{0.0, 0.0, std::numeric_limits<float>::infinity()});

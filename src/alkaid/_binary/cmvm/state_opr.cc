@@ -121,7 +121,11 @@ DAState create_state(
 
     std::vector<Op> ops;
     for (size_t i = 0; i < n_in; ++i) {
-        ops.push_back(Op{(int64_t)i, -1, -1, 0, qintervals[i], inp_latencies[i], 0.0});
+        float sf = std::ldexp(1.0f, static_cast<int>(shift0(i)));
+        const QInterval &q = qintervals[i];
+        ops.push_back(
+            Op{(int64_t)i, -1, -1, 0, QInterval{q.min * sf, q.max * sf, q.step * sf}, inp_latencies[i], 0.0}
+        );
     }
 
     state.shift0 = shift0;
