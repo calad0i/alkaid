@@ -1,6 +1,6 @@
 import typing
 from collections.abc import Callable
-from typing import Any, SupportsIndex, TypeVar, overload
+from typing import Any, SupportsIndex, TypeVar, cast, overload
 
 import numpy as np
 from numpy.typing import NDArray
@@ -766,44 +766,57 @@ def _ufunc_minimum(a, b):
     return _elemwise(_min_of, a, b)
 
 
-def _matmul(a: FVArray, b) -> FVArray:
-    if a.collapsed:
-        self_mat = np.array([v.low for v in np.asarray(a).ravel()], dtype=np.float64).reshape(a.shape)
-        if isinstance(b, FVArray):
-            if not b.collapsed:
-                return self_mat @ b  # type: ignore
-            other_mat = np.array([v.low for v in np.asarray(b).ravel()], dtype=np.float64).reshape(b.shape)
-        else:
-            other_mat = np.array(b, dtype=np.float64)
-        r = self_mat @ other_mat
-        return FVArray.from_lhs(low=r, high=r, step=np.ones_like(r), hwconf=a.hwconf, solver_options=a.solver_options)
-
-    _b = np.asarray(b) if isinstance(b, FVArray) else np.array(b)
-    if any(isinstance(x, FVariable) for x in _b.ravel()):
-        return FVArray(mmm(np.asarray(a), _b), a.solver_options, hwconf=a.hwconf)
-
-    shape0, shape1 = a.shape, _b.shape
-    assert shape0[-1] == shape1[0], f'Matrix shapes do not match: {shape0} @ {shape1}'
-    contract_len = shape1[0]
-    out_shape = shape0[:-1] + shape1[1:]
-    mat0, mat1 = a.reshape((-1, contract_len)), _b.reshape((contract_len, -1))
-    r = [cmvm(mat1, mat0[i], (a.solver_options or {}).copy()) for i in range(mat0.shape[0])]  # type: ignore
-    return FVArray(np.array(r).reshape(out_shape), a.solver_options, hwconf=a.hwconf)
-
-
-def _rmatmul(a: 'FVArray', other) -> 'FVArray':
-    mat1 = np.moveaxis(other, -1, 0)
-    mat0 = np.moveaxis(a, 0, -1)  # type: ignore
-    ndim0, ndim1 = mat0.ndim, mat1.ndim
-    r = mat0 @ mat1
-    _axes = tuple(range(0, ndim0 + ndim1 - 2))
-    axes = _axes[ndim0 - 1 :] + _axes[: ndim0 - 1]
-    return r.transpose(axes)  # type: ignore
-
-
 @_ufunc(np.matmul)
 def _ufunc_matmul(a, b):
-    return _matmul(a, b) if isinstance(a, FVArray) else _rmatmul(b, a)
+    ref = a if isinstance(a, FVArray) else b
+
+    def _norm(x) -> FVArray | NDArray:
+        if not isinstance(x, FVArray):
+            x = np.asarray(x)
+            if x.dtype != object or not any(isinstance(v, FVariable) for v in x.ravel()):
+                return x
+            x = FVArray(x, ref.solver_options, hwconf=ref.hwconf)
+        if x.collapsed:
+            return x.lhs[0]
+        return x
+
+    a, b = _norm(a), _norm(b)
+    if a.ndim == 0 or b.ndim == 0:
+        raise ValueError(f'matmul requires at least 1D operands, got {a.shape} and {b.shape}')
+    fa, fb = isinstance(a, FVArray), isinstance(b, FVArray)
+    if not (fa or fb):
+        return np.asarray(a @ b)
+
+    pre_a, post_b = a.ndim == 1, b.ndim == 1
+    if pre_a:
+        a = a[None, :]
+    if post_b:
+        b = b[:, None]
+    if a.shape[-1] != b.shape[-2]:
+        raise ValueError(f'matmul shape mismatch: {a.shape} @ {b.shape}')
+
+    if not fa:
+        a, b = b.swapaxes(-1, -2), a.swapaxes(-1, -2)
+    a = cast(FVArray, a)
+    batch = np.broadcast_shapes(a.shape[:-2], b.shape[:-2])
+    m, k, n = a.shape[-2], a.shape[-1], b.shape[-1]
+    if 0 in (*batch, m, k, n):
+        out = np.zeros((*batch, m, n), dtype=np.float64)
+    elif fa and fb:
+        out = np.asarray((a[..., None] * b[..., None, :, :]).sum(axis=-2))
+    else:
+        a_b = np.broadcast_to(np.asarray(a), (*batch, m, k)).reshape(-1, m, k)
+        b_b = np.broadcast_to(b, (*batch, k, n)).reshape(-1, k, n)
+        opts = a.solver_options or {}
+        r = [cmvm(cm, FVArray(row, opts, hwconf=a.hwconf), opts.copy()) for cm, mat in zip(b_b, a_b) for row in mat]
+        out = np.concatenate([np.asarray(x, dtype=object) for x in r]).reshape(*batch, m, n)
+    if not fa:
+        out = out.swapaxes(-1, -2)
+    if pre_a:
+        out = np.squeeze(out, axis=-2)
+    if post_b:
+        out = np.squeeze(out, axis=-1)
+    return FVArray(out, a.solver_options, hwconf=a.hwconf)
 
 
 @_ufunc(np.power)

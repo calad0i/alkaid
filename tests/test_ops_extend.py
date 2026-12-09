@@ -114,6 +114,9 @@ functions = {
     'logical_ufuncs': lambda x, w: np.logical_xor(
         np.logical_and(x[..., :4], 0.25), np.logical_or(np.logical_not(x[..., 4:]), 0.0)
     ),
+    'batched_matmul_const': lambda x, w: x.reshape(*x.shape[:-1], 2, 2, 2) @ w[:2, :2],
+    'batched_rmatmul': lambda x, w: w[:2, :2] @ x.reshape(*x.shape[:-1], 2, 2, 2),
+    'batched_matmul_var': lambda x, w: x.reshape(*x.shape[:-1], 2, 1, 2, 2) @ x.reshape(*x.shape[:-1], 1, 2, 2, 2),
 }
 
 
