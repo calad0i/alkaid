@@ -340,8 +340,9 @@ class TestUnaryOp:
             ops.floor,
             ops.ceil,
             ops.round,
+            ops.negative,
         ],
-        ids=['abs', 'clip', 'sign', 'floor', 'ceil', 'round'],
+        ids=['abs', 'clip', 'sign', 'floor', 'ceil', 'round', 'negative'],
     )
     def op(self, request):
         return request.param

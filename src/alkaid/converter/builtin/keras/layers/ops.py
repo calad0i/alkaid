@@ -48,6 +48,7 @@ from keras.src.ops.numpy import (
     Minimum,
     Moveaxis,
     Multiply,
+    Negative,
     Pad,
     Prod,
     Ravel,
@@ -368,6 +369,7 @@ class ReplayUnary(ReplayOperationBase):
         Arcsinh,
         Expm1,
         Log1p,
+        Negative,
     )
 
     def call(self, x: FVArray) -> FVArray:
