@@ -258,6 +258,8 @@ class FVArray(np.ndarray):
             assert 'dtype' in kwargs, f'{func} requires dtype argument for FVArray'
             return func(*to_raw_arr(args), **to_raw_arr(kwargs))
         if func in _ARRAY_FN:
+            if kwargs.get('dtype') is not None or kwargs.get('out') is not None:
+                raise TypeError(f'{func.__name__} on a traced array takes no dtype or out')
             args = tuple(_wrap_fv(x, self.solver_options, self.hwconf) for x in args)
             kwargs = {k: _wrap_fv(v, self.solver_options, self.hwconf) for k, v in kwargs.items()}
             res = _ARRAY_FN[func](*args, **kwargs)
@@ -269,8 +271,11 @@ class FVArray(np.ndarray):
         inputs = tuple(_wrap_fv(x, self.solver_options, self.hwconf) for x in inputs)
         if method == 'reduce':
             if ufunc in _UFUNC_REDUCE:
-                kwargs.pop('dtype', None)
-                kwargs.pop('out', None)
+                dtype, out = kwargs.pop('dtype', None), kwargs.pop('out', None)
+                # ndarray.all/any pass dtype=bool.
+                inert = (None, np.dtype(bool)) if ufunc in (np.logical_and, np.logical_or) else (None,)
+                if dtype not in inert or out is not None:
+                    raise TypeError(f'{ufunc.__name__}.reduce on a traced array takes no dtype or out')
                 kwargs.setdefault('axis', 0)
                 return _UFUNC_REDUCE[ufunc](*inputs, **kwargs)
             raise NotImplementedError(f'Unsupported ufunc.reduce: {ufunc}')
