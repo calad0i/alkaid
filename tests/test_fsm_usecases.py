@@ -720,7 +720,7 @@ def test_hdl_identifier_sanitization(temp_directory, rtl_flavor):
     sig_kw = Signal('module', False, ((0, 8, 0),), reg=False, mode='rw')
     sig_a = Signal('a-b', False, ((0, 8, 0),), reg=True, mode='rw', rst_to=(0,))
     sig_b = Signal('a_b', False, ((0, 9, 0),), reg=True, mode='rw', rst_to=(0,))
-    out = Signal('out-put_', True, ((0, 9, 0),), reg=False, schedule=ModuloSchedule((2,), 1), mode='w')
+    out = Signal('out-put_', True, ((0, 9, 0),), reg=True, schedule=ModuloSchedule((3,), 1), mode='w', rst_to=(5,))
     fsm = FSM(
         {'0-blk_': comb},
         (
@@ -736,15 +736,16 @@ def test_hdl_identifier_sanitization(temp_directory, rtl_flavor):
     path = Path(temp_directory) / rtl_flavor / 'adversarial_names'
     with pytest.warns(UserWarning):
         model = RTLModel(fsm, path, prj_name='0-bad-top_', flavor=rtl_flavor)
-        model.compile(nproc=1)
+        model.compile(nproc=1, no_shreg=True)
 
     assert list(model.fsm.logic) == ['0-blk_']
     x = np.array([3, 7, 11, 5, 9, 2], dtype=np.float64)
     ref_emu = FSMEmu(fsm)
     ref_emu.soft_reset()
-    ref = ref_emu.run({'0in': x}, steps=len(x), extra_steps=2)
+    ref = ref_emu.run({'0in': x}, steps=len(x), extra_steps=3)
     model.soft_reset()
-    got = model.run({'0in': x}, steps=len(x), extra_steps=2)
+    assert model.get_port('out-put_', scalar=True) == 5.0
+    got = model.run({'0in': x}, steps=len(x), extra_steps=3)
     np.testing.assert_array_equal(got['out-put_'], ref['out-put_'])
 
 

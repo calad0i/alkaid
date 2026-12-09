@@ -3,6 +3,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from ....stateful import FSM, Conn, Signal
+from ....stateful.passes import demote_output_regs
 from ....types import Precision
 from ..names import hdl_unit_reserved, sanitize_hdl_fsm, sanitize_hdl_ident
 from ..verilog.io_map import BitMap, gen_io_map
@@ -180,7 +181,7 @@ def fsm_logic_gen(
     no_shreg: bool = False,
 ):
     name = sanitize_hdl_ident(name, flavor='vhdl', reserved=hdl_unit_reserved('vhdl'))
-    fsm = sanitize_hdl_fsm(fsm, flavor='vhdl', top_name=name)
+    fsm = demote_output_regs(sanitize_hdl_fsm(fsm, flavor='vhdl', top_name=name))
     del timescale
     comb_logic_gen_fn = comb_logic_gen_fn or comb_logic_gen
 
