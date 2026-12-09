@@ -19,7 +19,12 @@ def _rst_literal(sig: Signal) -> str:
         raw = round(float(rst) * (2.0**prec.fractional)) & ((1 << width) - 1)
         value |= raw << shift
         shift += width
-    return f'"{value:0{sig.width}b}"'
+    chunk = 1 << 16
+    pieces = [
+        f'"{value >> lo & (1 << min(chunk, sig.width - lo)) - 1:0{min(chunk, sig.width - lo)}b}"'
+        for lo in range(0, sig.width, chunk)
+    ]
+    return pieces[0] if len(pieces) == 1 else f'({" & ".join(reversed(pieces))})'
 
 
 def _padded_prec(precs: Sequence[Precision]) -> Precision:

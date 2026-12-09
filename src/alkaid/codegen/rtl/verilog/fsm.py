@@ -19,7 +19,9 @@ def _rst_bin(sig: Signal) -> str:
         n = round(float(val) * (2.0**p.fractional)) & ((1 << w) - 1)
         number = n << s | number
         s += w
-    return f"{sig.width}'h{hex(number)[2:].upper()}"
+    width, chunk = sig.width, 1 << 16
+    pieces = [f"{min(chunk, width - lo)}'h{number >> lo & (1 << chunk) - 1:X}" for lo in range(0, width, chunk)]
+    return pieces[0] if len(pieces) == 1 else f'{{{", ".join(reversed(pieces))}}}'
 
 
 def gen_assignments(
