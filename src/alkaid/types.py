@@ -150,7 +150,7 @@ def _(v, k: int | bool, i: int, f: int, round_mode: str = 'TRN'):
     b = k + i + f
     bias = 2.0 ** (b - 1) * k
     eps = 2.0**-f
-    return eps * ((np.floor(v / eps) + bias) % 2**b - bias)
+    return eps * ((np.floor(v / eps) + bias) % 2.0**b - bias)
 
 
 class JSONEncoder(json.JSONEncoder):
