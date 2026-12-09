@@ -118,6 +118,9 @@ functions = {
     'batched_matmul_const': lambda x, w: x.reshape(*x.shape[:-1], 2, 2, 2) @ w[:2, :2],
     'batched_rmatmul': lambda x, w: w[:2, :2] @ x.reshape(*x.shape[:-1], 2, 2, 2),
     'batched_matmul_var': lambda x, w: x.reshape(*x.shape[:-1], 2, 1, 2, 2) @ x.reshape(*x.shape[:-1], 1, 2, 2, 2),
+    'bit_and_reduce': lambda x, w: np.bitwise_and.reduce(
+        quantize(x, 1, 4, 0) if isinstance(x, FVArray) else quantize(x, 1, 4, 0).astype(int), axis=-1
+    ),
 }
 
 

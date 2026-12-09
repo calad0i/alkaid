@@ -29,10 +29,12 @@ def _array_fn(*funcs):
     return deco
 
 
-def _ufunc(*ufuncs):
+def _ufunc(*ufuncs, reducible: bool = False):
     def deco(fn):
         for u in ufuncs:
             _UFUNC[u] = fn
+            if reducible:
+                _UFUNC_REDUCE[u] = lambda a, _fn=fn, _id=u.identity, **kw: reduce(_fn, a, **kw, identity=_id)
         return fn
 
     return deco
@@ -66,7 +68,9 @@ def _wrap_fva(obj: Any, solver_options: solver_options_t | None, hwconf: HWConfi
     return obj
 
 
-def _elemwise(op: Callable, *inputs) -> np.ndarray:
+def _elemwise(op: Callable, *inputs) -> Any:
+    if not any(isinstance(x, np.ndarray) for x in inputs):
+        return op(*inputs)
     arrs = np.broadcast_arrays(*(np.asarray(to_raw_arr(x)).astype(object, copy=False) for x in inputs))
     return np.array([op(*vals) for vals in zip(*(a.ravel() for a in arrs))]).reshape(arrs[0].shape)
 
@@ -266,6 +270,7 @@ class FVArray(np.ndarray):
         if method == 'reduce':
             if ufunc in _UFUNC_REDUCE:
                 kwargs.pop('dtype', None)
+                kwargs.pop('out', None)
                 kwargs.setdefault('axis', 0)
                 return _UFUNC_REDUCE[ufunc](*inputs, **kwargs)
             raise NotImplementedError(f'Unsupported ufunc.reduce: {ufunc}')
@@ -648,24 +653,20 @@ def _np_prod(a, axis=None, dtype=None, out=None, keepdims=False, initial=None, w
 
 _UFUNC_REDUCE[np.add] = _np_sum
 _UFUNC_REDUCE[np.multiply] = _np_prod
-_UFUNC_REDUCE[np.maximum] = _np_amax
-_UFUNC_REDUCE[np.minimum] = _np_amin
 
 
 @_array_fn(np.all)
 def _np_all(x, axis=None, out=None, keepdims=False, *, where=True):
-    return reduce(lambda a, b: a & b, x.to_bool('any'), axis, keepdims, where=where, identity=1)
+    return reduce(_ufunc_bitwise_and, x.to_bool('any'), axis, keepdims, where=where, identity=1)
 
 
 @_array_fn(np.any)
 def _np_any(x, axis=None, out=None, keepdims=False, *, where=True):
-    return reduce(lambda a, b: a | b, x.to_bool('any'), axis, keepdims, where=where, identity=0)
+    return reduce(_ufunc_bitwise_or, x.to_bool('any'), axis, keepdims, where=where, identity=0)
 
 
 _UFUNC_REDUCE[np.logical_and] = _np_all
 _UFUNC_REDUCE[np.logical_or] = _np_any
-_UFUNC_REDUCE[np.bitwise_and] = _np_all
-_UFUNC_REDUCE[np.bitwise_or] = _np_any
 
 
 @_array_fn(np.clip)
@@ -753,12 +754,12 @@ def _ufunc_true_divide(a, b):
     return np.true_divide(to_raw_arr(a), to_raw_arr(b))
 
 
-@_ufunc(np.maximum)
+@_ufunc(np.maximum, reducible=True)
 def _ufunc_maximum(a, b):
     return _elemwise(_max_of, a, b)
 
 
-@_ufunc(np.minimum)
+@_ufunc(np.minimum, reducible=True)
 def _ufunc_minimum(a, b):
     return _elemwise(_min_of, a, b)
 
@@ -862,17 +863,17 @@ def _ufunc_less_equal(a, b):
     return _elemwise(lambda x, y: x <= y, a, b)
 
 
-@_ufunc(np.bitwise_and)
+@_ufunc(np.bitwise_and, reducible=True)
 def _ufunc_bitwise_and(a, b):
     return _elemwise(lambda x, y: x & y, a, b)
 
 
-@_ufunc(np.bitwise_or)
+@_ufunc(np.bitwise_or, reducible=True)
 def _ufunc_bitwise_or(a, b):
     return _elemwise(lambda x, y: x | y, a, b)
 
 
-@_ufunc(np.bitwise_xor)
+@_ufunc(np.bitwise_xor, reducible=True)
 def _ufunc_bitwise_xor(a, b):
     return _elemwise(lambda x, y: x ^ y, a, b)
 
