@@ -3,7 +3,7 @@ from collections.abc import Callable
 from typing import Any, SupportsIndex, TypeVar, cast, overload
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from .._binary import get_lsb_loc
 from ..cmvm import cmvm_solve, solver_options_t
@@ -368,8 +368,8 @@ class FVArray(np.ndarray):
 
     def relu(
         self,
-        i: NDArray[np.integer] | None = None,
-        f: NDArray[np.integer] | None = None,
+        i: ArrayLike | None = None,
+        f: ArrayLike | None = None,
         round_mode: str = 'TRN',
     ):
         shape = self.shape

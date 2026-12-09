@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING, TypeVar
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from quantizers import fixed_quantize
 
 from ..fixed_variable_array import FVariable
@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 T = TypeVar('T', 'FVArray', NDArray[np.floating], list[FVariable])
 
 
-def relu(x: T, i: NDArray[np.integer] | None = None, f: NDArray[np.integer] | None = None, round_mode: str = 'TRN') -> T:
+def relu(x: T, i: ArrayLike | None = None, f: ArrayLike | None = None, round_mode: str = 'TRN') -> T:
     from ..fixed_variable_array import FVArray
 
     if isinstance(x, FVArray):
@@ -24,12 +24,13 @@ def relu(x: T, i: NDArray[np.integer] | None = None, f: NDArray[np.integer] | No
         assert round_mode in ('TRN', 'RND')
         x = np.maximum(x, 0)
         if f is not None:
+            f = np.asarray(f)
             if round_mode == 'RND':
                 x += 2.0 ** (-f - 1)
             sf = 2.0**f
             x = np.floor(x * sf) / sf
         if i is not None:
-            x = x % 2.0**i
+            x = x % 2.0 ** np.asarray(i)
         return x
 
 
