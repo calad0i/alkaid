@@ -23,9 +23,13 @@ def test_scm_solve(k_b, monkeypatch):
 
 
 def test_scm_max_bits_guard(monkeypatch):
-    with pytest.raises(ValueError, match='ALKAID_SCM_MAX_BITS'):
+    with pytest.raises(ValueError, match='ALKAID_SCM_MAX_BITS or ALKAID_SCM_MAX_BITS_TRIM'):
         scm_solve(0.1)
     assert scm_solve(float(np.float32(0.1)))([1.0], quantize=False)[0] == float(np.float32(0.1))
+    monkeypatch.setenv('ALKAID_SCM_MAX_BITS_TRIM', '1')
+    assert scm_solve(0.1)([1.0], quantize=False)[0] == float(np.float32(0.1))
+    monkeypatch.setenv('ALKAID_SCM_MAX_BITS', '12')
+    assert scm_solve(1 / 3)([1.0], quantize=False)[0] == round((1 / 3) * (1 << 13)) / (1 << 13)
     monkeypatch.setenv('ALKAID_SCM_MAX_BITS', '32')
     c31 = float((1 << 31) - 1)
     assert scm_solve(c31)([1.0], quantize=False)[0] == c31

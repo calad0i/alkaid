@@ -1095,15 +1095,31 @@ CombLogicResultT<double> scm(double constant, int k, const QIntervalT<double> &q
             throw std::invalid_argument("scm: ALKAID_SCM_MAX_BITS must be an integer between 1 and 53");
         max_bits = static_cast<int>(parsed);
     }
+    bool trim = false;
+    if (const char *tenv = std::getenv("ALKAID_SCM_MAX_BITS_TRIM")) {
+        std::string s(tenv);
+        if (s == "1" || s == "true" || s == "TRUE")
+            trim = true;
+        else if (s != "" && s != "0" && s != "false" && s != "FALSE")
+            throw std::invalid_argument("scm: ALKAID_SCM_MAX_BITS_TRIM must be 0 or 1");
+    }
     int req_bits = 64 - __builtin_clzll(static_cast<uint64_t>(C_odd));
     if (req_bits > max_bits) {
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "%.17g", constant);
-        throw std::invalid_argument(
-            std::string("scm: constant ") + buf + " requires " + std::to_string(req_bits) +
-            " significant bits (max " + std::to_string(max_bits) +
-            "; cast to float32 or set ALKAID_SCM_MAX_BITS)"
-        );
+        if (!trim) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.17g", constant);
+            throw std::invalid_argument(
+                std::string("scm: constant ") + buf + " requires " + std::to_string(req_bits) +
+                " significant bits (max " + std::to_string(max_bits) +
+                "; set ALKAID_SCM_MAX_BITS or ALKAID_SCM_MAX_BITS_TRIM=1)"
+            );
+        }
+        int trim_lsb = std::ilogb(absC) - (max_bits - 1);
+        absC = std::ldexp(std::rint(std::ldexp(absC, -trim_lsb)), trim_lsb);
+        lsb = get_lsb_loc_f64(absC);
+        C_odd = static_cast<int64_t>(std::round(std::ldexp(absC, -lsb)));
+        if ((C_odd & 1) == 0 && C_odd != 0)
+            throw std::runtime_error("scm: internal: C_odd should be odd");
     }
     t = lsb;
 
