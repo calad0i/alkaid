@@ -121,6 +121,8 @@ functions = {
     'bit_and_reduce': lambda x, w: np.bitwise_and.reduce(
         quantize(x, 1, 4, 0) if isinstance(x, FVArray) else quantize(x, 1, 4, 0).astype(int), axis=-1
     ),
+    'scalar_mul_arr': _per_sample(lambda x: np.prod(x[:2]) * np.array([1.0, 0.5])),
+    'dot_3d': _per_sample(lambda v: np.dot(v[:4].reshape(2, 2), np.arange(12.0).reshape(2, 2, 3))),
 }
 
 

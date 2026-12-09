@@ -700,6 +700,8 @@ def _np_dot(a, b, out=None):
         a = np.array(a)
     if not isinstance(b, FVArray):
         b = np.array(b)
+    if a.shape and b.ndim > 2:
+        return (a @ np.moveaxis(b, -2, 0).reshape(b.shape[-2], -1)).reshape(*a.shape[:-1], *b.shape[:-2], b.shape[-1])
     if a.shape and b.shape and a.shape[-1] == b.shape[0]:
         return a @ b
     assert a.size == 1 or b.size == 1, f'Error in dot product: {a.shape} @ {b.shape}'
