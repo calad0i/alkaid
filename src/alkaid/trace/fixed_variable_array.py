@@ -348,7 +348,7 @@ class FVArray(np.ndarray):
 
     def __getitem__(self, key) -> 'FVArray|FVariable':  # type: ignore
         if isinstance(key, _ArgsortDelayedIndex):
-            ret = sort(*key.args, **key.kwargs, aux_value=self)[1]
+            ret = sort(*key.args, **key.kwargs, aux_value=self)[1].reshape(self.shape)
             for s in key._slicing:
                 ret = ret[s]  # type: ignore
             return ret
