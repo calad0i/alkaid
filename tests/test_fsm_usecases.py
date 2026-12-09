@@ -621,7 +621,7 @@ def _dsp_madd_scheduled_fsm():
     a = Signal('a', True, ((1, 8, 0),), reg=False, schedule=ModuloSchedule((0, 1), 2), mode='r')
     b = Signal('b', True, ((1, 8, 0),), reg=False, schedule=ModuloSchedule((0, 1), 2), mode='r')
     c = Signal('c', True, ((1, 16, 0),), reg=False, schedule=ModuloSchedule((2, 3), 2), mode='r')
-    y = Signal('y', True, ((1, 17, 0),), reg=False, schedule=ModuloSchedule((0, 1), 2), mode='w')
+    y = Signal('y', True, ((1, 17, 0),), reg=False, schedule=ModuloSchedule((4, 5), 2), mode='w')
 
     areg = Signal('areg', False, ((1, 8, 0),), reg=True, mode='rw', rst_to=(0,))
     breg = Signal('breg', False, ((1, 8, 0),), reg=True, mode='rw', rst_to=(0,))
@@ -650,18 +650,18 @@ def test_scheduled_run_dsp_madd(temp_directory, rtl_flavor):
     b = rng.integers(-64, 64, 6).astype(np.float64)
     c = rng.integers(-1024, 1024, 6).astype(np.float64)
     data = {'a': a, 'b': b, 'c': c}
-    expected = np.concatenate([[0.0], a * b + c])[:, None]
+    expected = (a * b + c)[:, None]
 
     ref = FSMEmu(fsm)
     ref.soft_reset()
-    ref_out = ref.run(data, extra_steps=3, scheduled=True)
+    ref_out = ref.run(data, extra_steps=4, scheduled=True)
     np.testing.assert_array_equal(ref_out['y'], expected)
 
     path = Path(temp_directory) / rtl_flavor / 'scheduled_dsp_madd'
     emu = RTLModel(fsm, path, prj_name='dsp_madd_top', flavor=rtl_flavor)
     emu.compile(nproc=1)
     emu.soft_reset()
-    got = emu.run(data, extra_steps=3, scheduled=True)
+    got = emu.run(data, extra_steps=4, scheduled=True)
     np.testing.assert_array_equal(got['y'], ref_out['y'])
     np.testing.assert_array_equal(got['y'], expected)
 
