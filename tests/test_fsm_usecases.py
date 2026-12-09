@@ -1,3 +1,4 @@
+import json
 import shutil
 from pathlib import Path
 
@@ -410,6 +411,46 @@ def test_counter(temp_directory, rtl_flavor):
         c = 0 if rst[k] == 1 else ((c + 1) % 16 if en[k] else c)
         expected.append(c)
     np.testing.assert_array_equal(got['y'][:, 0], np.array(expected, dtype=np.float64))
+
+    meta = json.loads((Path(temp_directory) / rtl_flavor / 'cnt' / 'metadata.json').read_text())
+    assert meta['reg_bits'] == 4
+    assert 'clock_period' in meta
+
+
+def test_plain_comb_rtl_model(temp_directory, rtl_flavor):
+    comb = _trace_comb(
+        [1, 1],
+        [7, 7],
+        [0, 0],
+        lambda x: FVArray(np.array([quantize(x[0] + x[1], 1, 8, 0), quantize(x[0] * 0 + 5, 0, 4, 0)])),
+    )
+    path = Path(temp_directory) / rtl_flavor / 'plain_comb'
+    model = RTLModel(comb, path, prj_name='plain_comb', flavor=rtl_flavor)
+    model.compile(nproc=1)
+
+    assert model.reg_bits == 0
+    assert model.latency == 0
+    assert (path / 'model/comb.json.gz').exists()
+    assert not (path / 'src/plain_comb.xdc').exists()
+    assert not (path / 'src/plain_comb.sdc').exists()
+    suffix = 'v' if rtl_flavor == 'verilog' else 'vhd'
+    assert 'clk' not in (path / f'src/plain_comb.{suffix}').read_text()
+
+    meta = json.loads((path / 'metadata.json').read_text())
+    assert 'cost' in meta
+    assert 'reg_bits' not in meta
+    assert 'clock_period' not in meta
+
+    rng = np.random.default_rng(42)
+    x = rng.integers(-64, 64, size=(16, 2)).astype(np.float64)
+    np.testing.assert_array_equal(model.predict(x, n_threads=2), comb.predict(x))
+
+    c_comb = _trace_comb([1], [7], [0], lambda x: quantize(x[0] * 0 + 5, 0, 4, 0))
+    c_path = Path(temp_directory) / rtl_flavor / 'const_comb'
+    c_model = RTLModel(c_comb, c_path, prj_name='const_comb', flavor=rtl_flavor)
+    c_model.write()
+    assert c_model.reg_bits == 0 and not (c_path / 'src/const_comb.xdc').exists()
+    assert 'clk' not in (c_path / f'src/const_comb.{suffix}').read_text()
 
 
 def test_soft_reset_follows_registered_reset_control(temp_directory):

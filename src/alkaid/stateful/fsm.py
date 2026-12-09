@@ -108,6 +108,7 @@ class Signal:
         self._rst_to: tuple[float, ...] | None = None
         if mode == 'r' and exposed:
             assert not reg, 'Input signal cannot be register. Capture to internal reg if needed'
+        assert reg or (rst_if is None and rst_to is None), 'Wire signal cannot have reset'
         if rst_to is not None:
             assert len(rst_to) == len(precisions), 'Reset value length must match precision length'
             self._rst_to = tuple(_quantize(x, *kif) for x, kif in zip(rst_to, precisions))
@@ -422,6 +423,11 @@ class FSM:
     def regs(self) -> dict[str, Signal]:
         return {name: sig for name, sig in self.signals.items() if sig.reg}
 
+    @property
+    def clocked_regs(self) -> dict[str, Signal]:
+        driven = {c.dst.name for c in self.reg_conns}
+        return {name: sig for name, sig in self.signals.items() if name in driven or sig.rst_if is not None}
+
     def to_dict(self) -> dict:
         return {
             'meta': 'ALIRFSM',
@@ -590,7 +596,7 @@ class FSMEmu:
 
     def soft_reset(self):
         for sig in self.fsm.signals.values():
-            if sig.reg and sig.rst_to is not None and sig.rst_if is not None and sig.rst_if.exposed:
+            if sig.rst_if is not None and sig.rst_if.exposed:
                 self.buffers[sig.name][:] = sig.rst_to
         self._last_in.clear()
         self._t = 0

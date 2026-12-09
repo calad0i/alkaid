@@ -27,10 +27,12 @@ def _clean_signal(sig: Signal, const_map: Mapping[str, Signal], memo: dict[int, 
         idx = _clean_signal(dyn[0], const_map, memo)
         dyn = None if idx.width == 0 or sig.width == 0 else (idx, dyn[1])
     reg = False if sig.raw.width == 0 else sig.reg
+    rst_to = None if sig.raw.width == 0 else sig._rst_to
     out = sig
-    if rst_if is not sig.rst_if or dyn is not sig._dynamic_bias or reg != sig.reg:
+    if rst_if is not sig.rst_if or rst_to is not sig._rst_to or dyn is not sig._dynamic_bias or reg != sig.reg:
         out = copy(sig)
         out.rst_if = rst_if
+        out._rst_to = rst_to
         out._dynamic_bias = dyn
         out.reg = reg
     memo[id(sig)] = out

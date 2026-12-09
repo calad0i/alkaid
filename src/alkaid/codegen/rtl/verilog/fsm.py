@@ -182,7 +182,7 @@ def _to_def_str(sig: Signal, pad=False, force_wire: bool = False, port: str | No
 def to_header(fsm: FSM, name: str, pad: bool):
     inputs = [_to_def_str(sig, pad, port='input') for sig in fsm.inp_signals if pad or sig.width]
 
-    need_clk = any(sig.reg for sig in fsm.signals.values())
+    need_clk = bool(fsm.clocked_regs)
     if need_clk:
         inputs = ['input clk'] + inputs
 
@@ -208,9 +208,7 @@ def fsm_logic_gen(
     comb_logic_gen_fn = comb_logic_gen_fn or comb_logic_gen
 
     if no_shreg:
-        for sig in fsm.signals.values():
-            if not sig.reg:
-                continue
+        for sig in fsm.clocked_regs.values():
             sig.attrs = '(* shreg_extract = "no" *)'
 
     # header def
@@ -291,7 +289,7 @@ def generate_io_wrapper(fsm: FSM, module_name: str, timescale: str | None = '`ti
         else:
             assignments.append(f"assign {sig.name} = {sig.size}'b0;")
 
-    clocked = any(sig.reg for sig in fsm.signals.values())
+    clocked = bool(fsm.clocked_regs)
     port_assignments = [f'.{signal.name}({signal.name}_packed)' for signal in ports]
     if clocked:
         port_assignments = ['.clk(clk)'] + port_assignments

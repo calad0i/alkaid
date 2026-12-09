@@ -239,10 +239,11 @@ def _load_project(path: str | Path) -> dict[str, Any]:
             d['clock_period'] = parse_clock_period_constraint(path / f'src/{top_name}.xdc', 'XDC')
     if timing is not None:
         d.update(timing)
-        if 'latency' in d and d['WNS(ns)']:
+        if d.get('WNS(ns)') is not None and 'clock_period' in d:
             d['actual_period'] = d['clock_period'] - d['WNS(ns)']
             d['Fmax(MHz)'] = 1000.0 / d['actual_period']
-            d['latency(ns)'] = d['latency'] * d['actual_period']
+            if d.get('latency') is not None:
+                d['latency(ns)'] = d['latency'] * d['actual_period']
     if power is not None:
         d.update(power)
 
@@ -253,7 +254,8 @@ def _load_project(path: str | Path) -> dict[str, Any]:
         d.update(timing)
         if 'Fmax(MHz)' in timing:
             d['actual_period'] = 1000.0 / timing['Fmax(MHz)']
-            d['latency(ns)'] = d['latency'] * d['actual_period']
+            if d.get('latency') is not None:
+                d['latency(ns)'] = d['latency'] * d['actual_period']
     if util is not None:
         d.update(util)
         if (path / f'src/{top_name}.sdc').exists():

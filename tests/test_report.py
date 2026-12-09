@@ -57,6 +57,21 @@ def test_report_prefers_authoritative_latency_cycles(tmp_path):
     assert report['latency'] == 29
     assert report['latency(ns)'] == 217.5
 
+    for meta_text in ('{"flavor": "verilog", "latency": null}\n', '{"flavor": "verilog"}\n'):
+        (tmp_path / 'metadata.json').write_text(meta_text)
+        vivado_comb = _load_project(tmp_path)
+        assert vivado_comb['actual_period'] == 7.5
+        assert 'latency(ns)' not in vivado_comb
+
+    (tmp_path / 'build_vivado_prj.tcl').unlink()
+    (tmp_path / 'build_quartus_prj.tcl').write_text('set project_name "model"\n')
+    (reports_path / 'model.sta.rpt').write_text('; 250.0 MHz ; 250.0 MHz ; sys_clk ;\n')
+    for meta_text in ('{"flavor": "verilog", "latency": null}\n', '{"flavor": "verilog"}\n'):
+        (tmp_path / 'metadata.json').write_text(meta_text)
+        quartus_comb = _load_project(tmp_path)
+        assert quartus_comb['actual_period'] == 4.0
+        assert 'latency(ns)' not in quartus_comb
+
 
 @pytest.mark.parametrize(
     'config',

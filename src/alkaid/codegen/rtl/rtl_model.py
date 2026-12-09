@@ -68,7 +68,7 @@ def _ptr(arr: np.ndarray, pointer_t):
 
 def _validate_period0_comb_only(fsm: FSM):
     has_period0_schedule = any(sig.schedule is not None and sig.schedule.period == 0 for sig in fsm.inp_signals + fsm.out_signals)
-    has_register = any(sig.reg and (sig.mode != 'r' or sig.rst_if is not None) for sig in fsm.signals.values())
+    has_register = bool(fsm.clocked_regs)
     if has_period0_schedule and has_register:
         raise ValueError('period-0 schedules are only valid for combinational FSMs with no registers')
 
@@ -102,10 +102,12 @@ def _io_delay_constraint_lines(kind: str, signals: Sequence[Signal]) -> str:
 
 def _io_delay_constraints(fsm: FSM) -> str:
     sections = []
-    if fsm.inp_signals:
-        sections.append(f'# Input constraints\n{_io_delay_constraint_lines("input", fsm.inp_signals)}')
-    if fsm.out_signals:
-        sections.append(f'# Output constraints\n{_io_delay_constraint_lines("output", fsm.out_signals)}')
+    inp_sigs = [s for s in fsm.inp_signals if s.width]
+    out_sigs = [s for s in fsm.out_signals if s.width]
+    if inp_sigs:
+        sections.append(f'# Input constraints\n{_io_delay_constraint_lines("input", inp_sigs)}')
+    if out_sigs:
+        sections.append(f'# Output constraints\n{_io_delay_constraint_lines("output", out_sigs)}')
     return '\n\n'.join(sections)
 
 
@@ -156,7 +158,7 @@ def fsm_config_gen(fsm: FSM, module_name: str) -> str:
     seen_resets: set[str] = set()
     reset_assert_cycles = 0
     for sig in fsm.signals.values():
-        if not sig.reg or sig.rst_if is None:
+        if sig.rst_if is None:
             continue
         rst = sig.rst_if
         assert rst.size == 1 and rst.width == 1, f'Reset control {rst.name} must be a single bit'
@@ -318,7 +320,7 @@ class RTLModel:
 
     @property
     def reg_bits(self) -> int:
-        return sum(sig.width for sig in self.fsm.signals.values() if sig.reg)
+        return sum(sig.width for sig in self.fsm.clocked_regs.values())
 
     @property
     def latency(self) -> float | None:
@@ -368,7 +370,8 @@ class RTLModel:
             shutil.copy(path, self._path / 'src/static')
 
         _write_ooc_scripts(self.__src_root, self._path, self._prj_name, flavor, self._part_name)
-        if any(sig.reg for sig in self.fsm.signals.values()):
+        registered = bool(self.fsm.clocked_regs)
+        if registered:
             _write_constraints(
                 self.__src_root,
                 self._path,
@@ -405,7 +408,7 @@ class RTLModel:
                     'carry_size': self._comb.carry_size,
                 }
             )
-        if self.fsm is not None and len(self.fsm.reg_conns) > 1:
+        if registered:
             _metadata.update(
                 {
                     'reg_bits': self.reg_bits,
@@ -675,7 +678,7 @@ class RTLModel:
 
     def __repr__(self):
 
-        n_regs = sum(sig.width for sig in self.fsm.signals.values() if sig.reg)
+        n_regs = self.reg_bits
         sum_cost = sum(comb.cost for comb in self.fsm.logic.values())
         max_comb_delay = max((comb.latency[1] for comb in self.fsm.logic.values()), default=0.0)
         n_comb_block = len(self.fsm.logic)

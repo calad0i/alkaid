@@ -158,7 +158,7 @@ def _header(fsm: FSM, entity: str, pad: bool, attributes: Sequence[str] = ()) ->
         return sig.size * sum(_padded_prec(sig.precisions)) if pad else sig.width
 
     ports = [f'{sig.name}: in std_logic_vector({width(sig) - 1} downto 0)' for sig in fsm.inp_signals if pad or sig.width]
-    if any(sig.reg for sig in fsm.signals.values()):
+    if fsm.clocked_regs:
         ports = ['clk: in std_logic'] + ports
     ports += [f'{sig.name}: out std_logic_vector({width(sig) - 1} downto 0)' for sig in fsm.out_signals if pad or sig.width]
     if not ports:
@@ -189,8 +189,9 @@ def fsm_logic_gen(
         init = f' := {_rst_literal(sig)}' if sig.reg and sig.rst_to is not None else ''
         declarations.append(f'signal {sig.name}: std_logic_vector({sig.width - 1} downto 0){init};')
     # VHDL takes a port's attribute specification in its entity only, and the architecture sees the entity's declarations.
-    port_regs = [sig for sig in fsm.out_signals if sig.reg]
-    internal_regs = [sig for sig in fsm.internal_signals if sig.reg]
+    clocked = fsm.clocked_regs
+    port_regs = [sig for sig in fsm.out_signals if sig.name in clocked]
+    internal_regs = [sig for sig in fsm.internal_signals if sig.name in clocked]
     port_attributes: list[str] = []
     if no_shreg and (port_regs or internal_regs):
         (port_attributes if port_regs else declarations).append('attribute shreg_extract: string;')
@@ -259,7 +260,7 @@ def generate_io_wrapper(fsm: FSM, module_name: str, timescale: str | None = None
             assignments.append(f"{sig.name} <= (others => '0');")
 
     port_map = [f'{sig.name}=>{packed[sig.name]}' for sig in ports]
-    if any(sig.reg for sig in fsm.signals.values()):
+    if fsm.clocked_regs:
         port_map = ['clk=>clk'] + port_map
 
     decls = '\n    '.join(declarations)
