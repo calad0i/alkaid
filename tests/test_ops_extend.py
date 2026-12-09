@@ -48,7 +48,7 @@ functions = {
     ),
     'prod': lambda x, w: np.prod(x[..., :3], axis=-1, keepdims=True),
     'mean': lambda x, w: np.mean(x, axis=-1, keepdims=True),
-    'sum': lambda x, w: np.sum(x, axis=-1, keepdims=True),
+    'sum': lambda x, w: np.sum(x, axis=np.int64(-1), keepdims=True),
     'usum': lambda x, w: x.sum(axis=-1, keepdims=True),
     'clip0': lambda x, w: np.clip(x, -1.0, 2.0),
     'clip1': lambda x, w: np.clip(x[..., :4], x[..., 4:8], 1.5),
@@ -110,7 +110,7 @@ functions = {
     'arr_eq_fv': _per_sample(lambda x: np.array([0.0, 0.5]) == x[0]),
     'sin_fv': _per_sample(lambda x: np.sin(x[0])),
     'rdiv_fv': _per_sample(lambda x: 1.0 / np.maximum(x[0], 0.25)),
-    'all_fv': _per_sample(lambda x: np.all(x[0])),
+    'all_fv': _per_sample(lambda x: np.all(x[0], axis=0)),
     'logical_ufuncs': lambda x, w: np.logical_xor(
         np.logical_and(x[..., :4], 0.25), np.logical_or(np.logical_not(x[..., 4:]), 0.0)
     ),

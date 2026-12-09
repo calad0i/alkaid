@@ -68,11 +68,12 @@ def _reduce(operator: Callable[[T, T], T], arr: Sequence[T]) -> T:
     return heap[0].value
 
 
-def _prepare_reduce(arr: np.ndarray, axis: int | Sequence[int] | None, keepdims: bool):
+def _prepare_reduce(arr: np.ndarray, axis: int | np.integer | Sequence[int | np.integer] | None, keepdims: bool):
     """Normalize axes, transpose, and reshape for reduction."""
     all_axis = tuple(range(arr.ndim))
-    axis = axis if axis is not None else all_axis
-    axis = (axis,) if isinstance(axis, int) else tuple(axis)
+    if arr.ndim == 0 and axis in (0, -1):
+        axis = None
+    axis = all_axis if axis is None else ((int(axis),) if isinstance(axis, (int, np.integer)) else tuple(int(a) for a in axis))
     if oob := [a for a in axis if not -arr.ndim <= a < arr.ndim]:
         raise np.exceptions.AxisError(oob[0], arr.ndim)
     axis = tuple(a if a >= 0 else a + arr.ndim for a in axis)
@@ -90,7 +91,12 @@ def _prepare_reduce(arr: np.ndarray, axis: int | Sequence[int] | None, keepdims:
     return flat, target_shape, dim_contract
 
 
-def reduce(operator: Callable[[T, T], T], arr: TA, axis: int | Sequence[int] | None = None, keepdims: bool = False) -> TA:
+def reduce(
+    operator: Callable[[T, T], T],
+    arr: TA,
+    axis: int | np.integer | Sequence[int | np.integer] | None = None,
+    keepdims: bool = False,
+) -> TA:
     """
     Reduce the array by the operator over the specified axis.
     """
@@ -114,7 +120,9 @@ class _ArgPair:
         self.idx = idx
 
 
-def argreduce(arr: 'FVArray', axis: int | Sequence[int] | None = None, keepdims: bool = False, minimize=True):
+def argreduce(
+    arr: 'FVArray', axis: int | np.integer | Sequence[int | np.integer] | None = None, keepdims: bool = False, minimize=True
+):
     """Reduction returning the index of the min or max element."""
     from ..fixed_variable import FVariable
     from ..fixed_variable_array import FVArray
