@@ -10,5 +10,5 @@
 //   k        : H(k) extra-weight budget. The algorithm searches all signed-
 //              digit representations with weight <= weight(CSD(C_odd)) + k.
 //
-// Returns a CombLogicResult with shape {1, 1}.
-CombLogicResult scm(double constant, int k, const QInterval &qint);
+// Returns a CombLogicResultT<double> with shape {1, 1}.
+CombLogicResultT<double> scm(double constant, int k, const QIntervalT<double> &qint);

@@ -112,8 +112,8 @@ nb::tuple csd_decompose_numpy(const nb::ndarray<float> &in, bool center) {
     return nb::make_tuple(csd_out, shift0_out, shift1_out);
 }
 
-// Convert C++ CombLogicResult -> Python CombLogic NamedTuple
-static nb::object make_py_comblogic(const CombLogicResult &sol) {
+// Convert C++ CombLogicResultT<T> -> Python CombLogic NamedTuple
+template <typename T> static nb::object make_py_comblogic(const CombLogicResultT<T> &sol) {
     auto types = nb::module_::import_("alkaid.types");
     auto CombLogic_cls = types.attr("CombLogic");
     auto Op_cls = types.attr("Op");
@@ -254,7 +254,9 @@ nb::ndarray<nb::numpy, int8_t> get_lsb_loc_arr(nb::ndarray<float> arr) {
 
 static nb::typed<nb::object, PyCombLogic>
 scm_numpy(double constant, int k, const nb::typed<nb::tuple, float, float, float> &qint_obj) {
-    QInterval qint{nb::cast<float>(qint_obj[0]), nb::cast<float>(qint_obj[1]), nb::cast<float>(qint_obj[2])};
+    QIntervalT<double> qint{
+        nb::cast<double>(qint_obj[0]), nb::cast<double>(qint_obj[1]), nb::cast<double>(qint_obj[2])
+    };
     auto sol = scm(constant, k, qint);
     return make_py_comblogic(sol);
 }

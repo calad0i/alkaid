@@ -7,18 +7,20 @@
 #include <utility>
 #include <xtensor/containers/xarray.hpp>
 
-struct QInterval {
-    float min, max, step;
+template <typename T = float> struct QIntervalT {
+    T min, max, step;
 };
+using QInterval = QIntervalT<float>;
 
-struct Op {
+template <typename T = float> struct OpT {
     int64_t id0, id1;
     int64_t opcode;
     int64_t data;
-    QInterval qint;
+    QIntervalT<T> qint;
     float latency;
     float cost;
 };
+using Op = OpT<float>;
 
 struct Pair {
     int64_t id0, id1;
@@ -145,16 +147,17 @@ struct DAState {
     xt::xarray<float> kernel;
 };
 
-struct CombLogicResult {
+template <typename T = float> struct CombLogicResultT {
     std::pair<int64_t, int64_t> shape;
     std::vector<int64_t> inp_shifts;
     std::vector<int64_t> out_idxs;
     std::vector<int64_t> out_shifts;
     std::vector<int64_t> out_negs;
-    std::vector<Op> ops;
+    std::vector<OpT<T>> ops;
     int carry_size;
     int adder_size;
 };
+using CombLogicResult = CombLogicResultT<float>;
 
 struct PipelineResult {
     std::vector<CombLogicResult> solutions;

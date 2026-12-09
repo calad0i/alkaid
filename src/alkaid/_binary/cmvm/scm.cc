@@ -5,9 +5,12 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <queue>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -130,7 +133,7 @@ namespace {
       public:
         explicit SDGenerator(int max_weight) : max_weight_(max_weight) {}
 
-        const std::vector<std::vector<int8_t>> &all(int64_t n) {
+        const std::vector<std::vector<int8_t>> &all(__int128 n) {
             results_.clear();
             std::vector<int8_t> buf;
             recurse(n, max_weight_, buf);
@@ -141,7 +144,7 @@ namespace {
         int max_weight_;
         std::vector<std::vector<int8_t>> results_;
 
-        void recurse(int64_t n, int rem, std::vector<int8_t> &buf) {
+        void recurse(__int128 n, int rem, std::vector<int8_t> &buf) {
             if (n == 0) {
                 results_.push_back(buf);
                 return;
@@ -149,7 +152,7 @@ namespace {
             for (int d : {-1, 0, +1}) {
                 if (rem == 0 && d != 0)
                     continue;
-                int64_t next = n - d;
+                __int128 next = n - d;
                 if (next & 1)
                     continue;
                 buf.push_back((int8_t)d);
@@ -165,11 +168,11 @@ namespace {
         std::array<int8_t, 3> sign;
     };
 
-    std::vector<std::vector<int8_t>> all_sd_lt3(int64_t m) {
+    std::vector<std::vector<int8_t>> all_sd_lt3(__int128 m) {
         if (m == 0)
             return {};
         bool neg = m < 0;
-        int64_t absm = neg ? -m : m;
+        __int128 absm = neg ? -m : m;
         SDGenerator gen(3);
         auto reps = gen.all(absm);
         if (!neg)
@@ -241,15 +244,15 @@ namespace {
         for (int sigma_i : {+1, -1}) {
             int8_t sigma = (int8_t)sigma_i;
             for (int gap_i = 1; gap_i <= max_gap; ++gap_i) {
-                int64_t P_val = (1LL << gap_i) + sigma;
+                __int128 P_val = (static_cast<__int128>(1) << gap_i) + sigma;
                 DigitTriple P_shape = syntactic_pattern_shape(gap_i, sigma);
                 for (int tau_i : {+1, -1}) {
                     int8_t tau = (int8_t)tau_i;
                     for (int q = 1; q <= max_gap + 2; ++q) {
-                        int64_t mult = (1LL << q) + tau;
+                        __int128 mult = (static_cast<__int128>(1) << q) + tau;
                         if (mult == 0)
                             continue;
-                        int64_t total = P_val * mult;
+                        __int128 total = P_val * mult;
                         if (total == 0)
                             continue;
                         auto reps = all_sd_lt3(total);
@@ -889,23 +892,38 @@ namespace {
         }
     };
 
-    CombLogicResult assemble_solution(
+    int16_t get_lsb_loc_f64(double x);
+
+    CombLogicResultT<double> assemble_solution(
         const std::vector<VarDef> &defs,
         const std::vector<Row> &rows,
         int t,
         bool out_neg,
-        const QInterval &qint
+        const QIntervalT<double> &qint
     ) {
-        CombLogicResult result;
+        using ScmQInt = QIntervalT<double>;
+        using ScmOp = OpT<double>;
+        auto to_q32 = [](const ScmQInt &q) {
+            return QInterval{
+                static_cast<float>(q.min), static_cast<float>(q.max), static_cast<float>(q.step)
+            };
+        };
+
+        CombLogicResultT<double> result;
         result.shape = {1, 1};
         result.inp_shifts = {0};
         result.adder_size = -1;
         result.carry_size = -1;
 
-        std::vector<Op> ops;
-        std::vector<QInterval> var_qint;
+        std::vector<ScmOp> ops;
+        std::vector<ScmQInt> var_qint;
+        std::vector<double> coefs{1.0};
+        auto scaled = [&qint](double c) {
+            double lo = c * qint.min, hi = c * qint.max;
+            return ScmQInt{std::min(lo, hi), std::max(lo, hi), std::ldexp(qint.step, get_lsb_loc_f64(c))};
+        };
 
-        ops.push_back(Op{0, -1, -1, 0, qint, 0.0f, 0.0f});
+        ops.push_back(ScmOp{0, -1, -1, 0, qint, 0.0f, 0.0f});
         var_qint.push_back(qint);
 
         std::vector<int64_t> var_op_idx;
@@ -915,23 +933,24 @@ namespace {
             const VarDef &d = defs[i];
             int64_t lhs_idx = var_op_idx[d.lhs];
             int64_t rhs_idx = var_op_idx[d.rhs];
-            QInterval lhs_q = var_qint[d.lhs];
-            QInterval rhs_q = var_qint[d.rhs];
+            ScmQInt lhs_q = var_qint[d.lhs];
+            ScmQInt rhs_q = var_qint[d.rhs];
             int64_t opcode = (d.polarity > 0) ? 0 : 1;
-            QInterval qint = qint_add(lhs_q, rhs_q, d.gap, false, d.polarity < 0);
-            auto [cost, lat] = cost_add(lhs_q, rhs_q, d.gap);
+            coefs.push_back(coefs[lhs_idx] + d.polarity * std::ldexp(coefs[rhs_idx], d.gap));
+            ScmQInt q_out = scaled(coefs.back());
+            auto [cost, lat] = cost_add(to_q32(lhs_q), to_q32(rhs_q), d.gap);
             float opl = std::max(ops[lhs_idx].latency, ops[rhs_idx].latency) + lat;
-            Op op{lhs_idx, rhs_idx, opcode, d.gap, qint, opl, cost};
+            ScmOp op{lhs_idx, rhs_idx, opcode, d.gap, q_out, opl, cost};
             ops.push_back(op);
             var_op_idx.push_back((int64_t)ops.size() - 1);
-            var_qint.push_back(qint);
+            var_qint.push_back(q_out);
         }
 
         struct HeapEntry {
             float lat;
             int64_t sub;
             int64_t left_align;
-            float qmin, qmax, qstep;
+            double qmin, qmax, qstep;
             int64_t id;
             int64_t shift;
             auto as_tuple() const { return std::tie(lat, sub, left_align, qmin, qmax, qstep, id, shift); }
@@ -940,7 +959,7 @@ namespace {
         std::priority_queue<HeapEntry, std::vector<HeapEntry>, std::greater<HeapEntry>> heap;
         auto push_var_term = [&](int v, int shift, int8_t sign) {
             int64_t id = var_op_idx[v];
-            QInterval q = var_qint[v];
+            ScmQInt q = var_qint[v];
             float lat = roundf(ops[id].latency);
             int64_t la = (int64_t)std::log2(std::max(std::abs(q.max + q.step), std::abs(q.min))) + shift;
             heap.push({lat, (int64_t)(sign < 0 ? 1 : 0), la, q.min, q.max, q.step, id, (int64_t)shift});
@@ -963,8 +982,8 @@ namespace {
         int64_t final_neg;
 
         if (heap.empty()) {
-            QInterval qz{0.0f, 0.0f, 1.0f};
-            Op op{0, -1, 5, 0, qz, 0.0f, 0.0f};
+            ScmQInt qz{0.0, 0.0, 1.0};
+            ScmOp op{0, -1, 5, 0, qz, 0.0f, 0.0f};
             ops.push_back(op);
             final_op_idx = (int64_t)ops.size() - 1;
             final_shift = 0;
@@ -982,40 +1001,42 @@ namespace {
                 heap.pop();
                 auto e1 = heap.top();
                 heap.pop();
-                QInterval qint0{e0.qmin, e0.qmax, e0.qstep};
-                QInterval qint1{e1.qmin, e1.qmax, e1.qstep};
+                ScmQInt qint0{e0.qmin, e0.qmax, e0.qstep};
+                ScmQInt qint1{e1.qmin, e1.qmax, e1.qstep};
                 int64_t sub0 = e0.sub, sub1 = e1.sub;
                 int64_t id0 = e0.id, id1 = e1.id;
                 int64_t shift0 = e0.shift, shift1 = e1.shift;
                 float lat0 = e0.lat, lat1 = e1.lat;
 
-                QInterval qint;
-                Op op;
+                ScmQInt q_out;
+                ScmOp op;
                 int64_t result_shift;
 
                 if (sub0) {
                     int64_t s = shift0 - shift1;
-                    qint = qint_add(qint1, qint0, s, sub1 != 0, sub0 != 0);
-                    auto [dcost, dlat] = cost_add(qint1, qint0, s);
+                    coefs.push_back(coefs[id1] + (sub1 ? 1 : -1) * std::ldexp(coefs[id0], s));
+                    q_out = scaled(coefs.back());
+                    auto [dcost, dlat] = cost_add(to_q32(qint1), to_q32(qint0), s);
                     float lat = std::max(lat0, lat1) + dlat;
-                    op = Op{id1, id0, 1 ^ sub1, s, qint, lat, dcost};
+                    op = ScmOp{id1, id0, 1 ^ sub1, s, q_out, lat, dcost};
                     result_shift = shift1;
                 }
                 else {
                     int64_t s = shift1 - shift0;
-                    qint = qint_add(qint0, qint1, s, sub0 != 0);
-                    auto [dcost, dlat] = cost_add(qint0, qint1, s);
+                    coefs.push_back(coefs[id0] + (sub1 ? -1 : 1) * std::ldexp(coefs[id1], s));
+                    q_out = scaled(coefs.back());
+                    auto [dcost, dlat] = cost_add(to_q32(qint0), to_q32(qint1), s);
                     float lat = std::max(lat0, lat1) + dlat;
-                    op = Op{id0, id1, sub1, s, qint, lat, dcost};
+                    op = ScmOp{id0, id1, sub1, s, q_out, lat, dcost};
                     result_shift = shift0;
                 }
                 int64_t la =
-                    (int64_t)std::log2(std::max(std::abs(qint.max + qint.step), std::abs(qint.min))) +
+                    (int64_t)std::log2(std::max(std::abs(q_out.max + q_out.step), std::abs(q_out.min))) +
                     result_shift;
                 float lat = roundf(op.latency);
                 int64_t new_id = (int64_t)ops.size();
                 ops.push_back(op);
-                heap.push({lat, sub0 & sub1, la, qint.min, qint.max, qint.step, new_id, result_shift});
+                heap.push({lat, sub0 & sub1, la, q_out.min, q_out.max, q_out.step, new_id, result_shift});
             }
             auto fe = heap.top();
             final_op_idx = fe.id;
@@ -1031,19 +1052,22 @@ namespace {
     }
 
     int16_t get_lsb_loc_f64(double x) {
-        if (x == 0.0 || std::isnan(x)) {
+        if (x == 0.0 || !std::isfinite(x)) {
             return 1023;
         }
         uint64_t bits = std::bit_cast<uint64_t>(x);
         uint16_t exp = static_cast<uint16_t>((bits >> 52) & 0x7FF);
-        uint64_t mant = bits & 0xFFFFFFFFFFFFF;
-        int mtz = __builtin_ctzll(mant + (1ULL << 52));
-        return static_cast<int16_t>(exp + mtz - 1075);
+        uint64_t mant = bits & 0xFFFFFFFFFFFFFULL;
+        if (exp == 0) {
+            return static_cast<int16_t>(__builtin_ctzll(mant) - 1074);
+        }
+        int mtz = __builtin_ctzll(mant | (1ULL << 52));
+        return static_cast<int16_t>(static_cast<int>(exp) + mtz - 1075);
     }
 
 } // namespace
 
-CombLogicResult scm(double constant, int k, const QInterval &qint) {
+CombLogicResultT<double> scm(double constant, int k, const QIntervalT<double> &qint) {
     if (k < 0)
         throw std::invalid_argument("scm: k must be non-negative");
     if (!std::isfinite(constant))
@@ -1057,12 +1081,30 @@ CombLogicResult scm(double constant, int k, const QInterval &qint) {
         return assemble_solution({}, {}, 0, false, qint);
     }
     int lsb = get_lsb_loc_f64(absC);
-    double scaled = absC * std::pow(2.0, -lsb);
+    double scaled = std::ldexp(absC, -lsb);
     double rounded = std::round(scaled);
 
     C_odd = (int64_t)rounded;
     if ((C_odd & 1) == 0 && C_odd != 0)
-        throw std::runtime_error("scm: internal — C_odd should be odd");
+        throw std::runtime_error("scm: internal: C_odd should be odd");
+    int max_bits = 24;
+    if (const char *env = std::getenv("ALKAID_SCM_MAX_BITS")) {
+        char *end = nullptr;
+        long parsed = std::strtol(env, &end, 10);
+        if (end == env || *end != '\0' || parsed < 1 || parsed > 53)
+            throw std::invalid_argument("scm: ALKAID_SCM_MAX_BITS must be an integer between 1 and 53");
+        max_bits = static_cast<int>(parsed);
+    }
+    int req_bits = 64 - __builtin_clzll(static_cast<uint64_t>(C_odd));
+    if (req_bits > max_bits) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.17g", constant);
+        throw std::invalid_argument(
+            std::string("scm: constant ") + buf + " requires " + std::to_string(req_bits) +
+            " significant bits (max " + std::to_string(max_bits) +
+            "; cast to float32 or set ALKAID_SCM_MAX_BITS)"
+        );
+    }
     t = lsb;
 
     auto digits = csd(C_odd);
