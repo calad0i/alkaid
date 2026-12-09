@@ -74,6 +74,13 @@ def _get_dyn_offset(sig: Signal) -> str | None:
     return f'{idx.name}[{hi - 1}:{lo}] * {sig.jump_width}'
 
 
+def _single_bit(sig: Signal) -> str:
+    assert sig.size == 1 and sig.width == 1
+    if sig._dynamic_bias is not None:
+        return _name(sig.name, _bit_offset(sig), _bit_offset(sig) + 1, _get_dyn_offset(sig))
+    return f'{sig.name}[{_bit_offset(sig)}]' if sig.raw.width > 1 else sig.name
+
+
 def _mapped_bit_expr(map_out: list[BitMap], name_inp: str, dst_bit: int, inp_offset: str | None) -> str:
     for (ii, ji), (io, jo) in map_out:
         if not io <= dst_bit < jo:
@@ -108,10 +115,7 @@ def gen_assignments_conn(conn: Conn) -> str:
     assignments = gen_assignments(io_map, conn.src.name, conn.dst.name, conn.clocked, src_off, dst_off)
     assignments_str = '\n        '.join(assignments)
     esig = conn.enable_if
-    if esig is not None:
-        enable_sig_name = f'{esig.name}[{_bit_offset(esig)}]' if esig.raw.width > 1 else esig.name
-    else:
-        enable_sig_name = None
+    enable_sig_name = _single_bit(esig) if esig is not None else None
 
     if conn.alt_src is not None:
         alt_io_map, _ = gen_io_map(
@@ -141,8 +145,7 @@ def gen_assignments_conn(conn: Conn) -> str:
 
     if conn.clocked:
         if conn.dst.rst_if is not None and conn.dst.rst_to is not None:
-            rst_sig = conn.dst.rst_if
-            rst_sig_name = f'{rst_sig.name}[{_bit_offset(rst_sig)}]' if rst_sig.raw.width > 1 else rst_sig.name
+            rst_sig_name = _single_bit(conn.dst.rst_if)
             rst_val = _rst_bin(conn.dst.raw)
             block = block.replace('\n', '\n    ')
             block = (

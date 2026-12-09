@@ -324,16 +324,17 @@ def test_fsm_wire_topoordering(temp_directory, rtl_flavor):
     comb_in, comb_out = _comb_io_signals('comb', comb)
 
     din = Signal('din', True, ((0, 8, 0),) * 4, reg=False, schedule=s0, mode='r')
-    sel = Signal('sel', True, ((0, 1, 0),), reg=False, schedule=s0, mode='r')
+    sel = Signal('sel', True, ((0, 1, 0),) * 2, reg=False, schedule=s0, mode='r')
     idx_in = Signal('idx_in', True, ((0, 1, 0),), reg=False, schedule=s0, mode='r')
 
-    en = Signal('en', False, ((0, 1, 0),), reg=False, mode='rw')
+    en = Signal('en', False, ((0, 1, 0),) * 2, reg=False, mode='rw')
     src_a = Signal('src_a', False, ((0, 8, 0),), reg=False, mode='rw')
     src_b = Signal('src_b', False, ((0, 8, 0),), reg=False, mode='rw')
     mux_y = Signal('mux_y', False, ((0, 8, 0),), reg=False, mode='rw')
     chain = Signal('chain', False, ((0, 8, 0),) * 2, reg=False, mode='rw')
     internal_wire = Signal('INTERNAL_wire', False, ((0, 8, 0),), reg=False, mode='rw')
     idx = Signal('idx', False, ((0, 1, 0),), reg=False, mode='rw')
+    en_dyn = Signal('en', False, ((0, 1, 0),) * 2, reg=False, mode='rw', view=(0, 1), _dynamic_bias=(idx, 1))
     tmp = Signal('tmp', False, ((0, 8, 0),), reg=False, mode='rw')
     lanes = Signal('lanes', False, ((0, 8, 0),) * 4, reg=False, mode='rw')
     lanes_dyn = Signal('lanes', False, ((0, 8, 0),) * 4, reg=False, mode='rw', view=(1, 2), _dynamic_bias=(idx, 2))
@@ -350,7 +351,7 @@ def test_fsm_wire_topoordering(temp_directory, rtl_flavor):
         Conn(chain[1:2], internal_wire),
         Conn(chain[0:1], chain[1:2]),
         Conn(mux_y, chain[0:1]),
-        Conn(src_a, mux_y, enable_if=en, alt_src=src_b),
+        Conn(src_a, mux_y, enable_if=en_dyn, alt_src=src_b),
         Conn(din[0:1], src_a),
         Conn(din[1:2], src_b),
         Conn(sel, en),
@@ -364,7 +365,7 @@ def test_fsm_wire_topoordering(temp_directory, rtl_flavor):
 
     data = {
         'din': np.array([[10, 20, 30, 40], [11, 22, 33, 44], [5, 6, 7, 8], [200, 100, 50, 90]], dtype=np.float64),
-        'sel': np.array([1, 0, 1, 1], dtype=np.float64),
+        'sel': np.array([[0, 1], [0, 1], [0, 1], [1, 0]], dtype=np.float64),
         'idx_in': np.array([1, 0, 1, 0], dtype=np.float64),
     }
     ref, got = _run_both(fsm, data, 'wire_topo', Path(temp_directory) / rtl_flavor / 'wire_topo', rtl_flavor)

@@ -60,8 +60,7 @@ def _dyn_offset(sig: Signal) -> str | None:
 
 def _single_bit(sig: Signal) -> str:
     assert sig.size == 1 and sig.width == 1
-    idx = _bit_offset(sig) if sig.raw.width > 1 else 0
-    return f'{sig.name}({idx})'
+    return f'{sig.name}({_idx(_bit_offset(sig), _dyn_offset(sig))})'
 
 
 def _mapped_assignments(
