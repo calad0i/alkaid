@@ -610,7 +610,7 @@ class _ArgsortDelayedIndex:
 
 @_array_fn(np.sum)
 def _np_sum(*args, keepdims=False, **kwargs):
-    return reduce(lambda x, y: x + y, *args, keepdims=False, **kwargs)
+    return reduce(lambda x, y: x + y, *args, keepdims=keepdims, **kwargs)
 
 
 @_array_fn(np.mean)
