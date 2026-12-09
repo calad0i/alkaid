@@ -51,7 +51,7 @@ For non-input operations, every `addr` index must refer only to an earlier opera
 - `2`: ReLU with output quantization.
   - `addr = (x,)`, `data = ()`.
   - `buf[i] = quantize(relu(buf[x]))`
-- `3`: Output quantization.
+- `3`: Quantization.
   - `addr = (x,)`, `data = (relative_shift,)`.
   - `buf[i] = quantize(buf[x] * 2^relative_shift)`.
   - `relative_shift` records the source-to-wrap-buffer scale shift needed when tracing-level wrap resets its implementation `_factor`.

@@ -17,14 +17,12 @@ def is_used_in(comb: CombLogic) -> dict[int, set[int]]:
 
 
 def to_key(op: Op):
-    if op.opcode in (3, 4, 5):
-        return tuple(op)
-    else:
-        return op[:3]
+    # Quantizing ops (2: relu, 3: wrap) and scaled constants (5: const, mantissa in data, step in qint) depend on qint.
+    return op[:4] if op.opcode in (2, 3, 5) else op[:3]
 
 
 def common_subexpr_elimin(comb: CombLogic) -> CombLogic:
-    if len(set(comb.ops)) == len(comb.ops):
+    if len({to_key(op) for op in comb.ops}) == len(comb.ops):
         return comb
     new_ops = comb.ops.copy()
     used_in = is_used_in(comb)

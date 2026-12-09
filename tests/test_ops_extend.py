@@ -39,6 +39,7 @@ functions = {
     'relu0': lambda x, w: relu(x),
     'relu1': lambda x, w: relu(x, i=np.array(1)),
     'relu2': lambda x, w: relu(x, f=np.array(1), round_mode='RND'),
+    'relu_multi_prec': lambda x, w: relu(x, i=np.array(2), f=np.array(1)) + relu(x, i=np.array(4), f=np.array(2)),
     'multi_cadd': lambda x, w: x * 2.0 ** np.arange(-8, 8, 2) + 2 + 3.75,
     'mux0': lambda x, w: np.where(x[..., None] > w, x[..., None], w),
     'lut': lambda x, w: (
