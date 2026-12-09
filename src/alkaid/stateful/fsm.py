@@ -537,14 +537,16 @@ class FSMEmu:
         if sig._dynamic_bias is None:
             return 0
         bias_sig, mult = sig._dynamic_bias
-        bias_val = self.buffers[bias_sig.name][bias_sig.view[0]]
+        bias_val = self._eval_buf(bias_sig.name)[bias_sig.view[0]]
         return int(bias_val) * mult
 
     def _is_reset(self, sig: Signal) -> bool:
         if sig.rst_if is None:
             return False
-        rst_val = self.buffers[sig.rst_if.name][sig.rst_if.view[0]]
-        return bool(rst_val)  # active-high: reset asserted when the rst_if line is 1
+        rst = sig.rst_if
+        rst_val = self._eval_buf(rst.name)
+        # active-high: reset asserted when the rst_if line is 1
+        return bool(rst_val[rst.view[0] + self._get_bias(rst)])
 
     def _eval_conn(self, conn: Conn, staged: dict[str, np.ndarray] | None = None):
         staged = staged if staged is not None else self.buffers

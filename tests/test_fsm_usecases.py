@@ -322,6 +322,8 @@ def test_fsm_wire_topoordering(temp_directory, rtl_flavor):
     s0 = ModuloSchedule((0,), 1)
     comb = _trace_comb([0, 0], [8, 8], [0, 0], lambda x: quantize(x[0] + x[1], 0, 8, 0))
     comb_in, comb_out = _comb_io_signals('comb', comb)
+    idx_comb = _trace_comb([0], [1], [0], lambda x: quantize(x[0], 0, 1, 0))
+    idx_cin, idx_cout = _comb_io_signals('idx_comb', idx_comb)
 
     din = Signal('din', True, ((0, 8, 0),) * 4, reg=False, schedule=s0, mode='r')
     sel = Signal('sel', True, ((0, 1, 0),) * 2, reg=False, schedule=s0, mode='r')
@@ -337,7 +339,7 @@ def test_fsm_wire_topoordering(temp_directory, rtl_flavor):
     en_dyn = Signal('en', False, ((0, 1, 0),) * 2, reg=False, mode='rw', view=(0, 1), _dynamic_bias=(idx, 1))
     tmp = Signal('tmp', False, ((0, 8, 0),), reg=False, mode='rw')
     lanes = Signal('lanes', False, ((0, 8, 0),) * 4, reg=False, mode='rw')
-    lanes_dyn = Signal('lanes', False, ((0, 8, 0),) * 4, reg=False, mode='rw', view=(1, 2), _dynamic_bias=(idx, 2))
+    lanes_dyn = Signal('lanes', False, ((0, 8, 0),) * 4, reg=False, mode='rw', view=(1, 2), _dynamic_bias=(idx_cout, 2))
 
     dout = Signal('dout', True, ((0, 8, 0),), reg=False, schedule=s0, mode='w')
     sum_out = Signal('sum_out', True, ((0, 8, 0),), reg=False, schedule=s0, mode='w')
@@ -358,10 +360,12 @@ def test_fsm_wire_topoordering(temp_directory, rtl_flavor):
         Conn(din[0:1], lanes[0:1]),
         Conn(din[1:2], lanes[1:2]),
         Conn(idx_in, idx),
+        Conn(idx, idx_cin),
         Conn(tmp, lanes[3:4]),
         Conn(din[3:4], tmp),
     )
-    fsm = FSM({'comb': comb}, conns)
+    logic = {'comb': comb, 'idx_comb': idx_comb}
+    fsm = FSM(logic, conns)
 
     data = {
         'din': np.array([[10, 20, 30, 40], [11, 22, 33, 44], [5, 6, 7, 8], [200, 100, 50, 90]], dtype=np.float64),
@@ -375,7 +379,7 @@ def test_fsm_wire_topoordering(temp_directory, rtl_flavor):
     np.testing.assert_array_equal(got['sum_out'][:, 0], np.array([40, 55, 12, 250], dtype=np.float64))
 
     gap_conns = (*conns[:3], Conn(lanes_dyn, lanes[2:3]), *conns[4:])
-    gap_got = _fsmemu_run(FSM({'comb': comb}, gap_conns), data, 4)
+    gap_got = _fsmemu_run(FSM(logic, gap_conns), data, 4)
     np.testing.assert_array_equal(gap_got['dout'][:, 0], np.array([40, 22, 8, 100], dtype=np.float64))
     np.testing.assert_array_equal(gap_got['sum_out'][:, 0], np.array([50, 44, 13, 44], dtype=np.float64))
 
