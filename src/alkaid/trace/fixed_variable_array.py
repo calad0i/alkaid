@@ -265,9 +265,9 @@ class FVArray(np.ndarray):
         inputs = tuple(_wrap_fv(x, self.solver_options, self.hwconf) for x in inputs)
         if method == 'reduce':
             if ufunc in _UFUNC_REDUCE:
-                axis = kwargs.get('axis', None)
-                keepdims = kwargs.get('keepdims', False)
-                return _UFUNC_REDUCE[ufunc](*inputs, axis=axis, keepdims=keepdims)
+                kwargs.pop('dtype', None)
+                kwargs.setdefault('axis', 0)
+                return _UFUNC_REDUCE[ufunc](*inputs, **kwargs)
             raise NotImplementedError(f'Unsupported ufunc.reduce: {ufunc}')
         assert method == '__call__', f'Only __call__ and reduce methods are supported for ufuncs, got {method}'
         if ufunc in _UFUNC:
@@ -609,25 +609,26 @@ class _ArgsortDelayedIndex:
 
 
 @_array_fn(np.sum)
-def _np_sum(*args, keepdims=False, **kwargs):
-    return reduce(lambda x, y: x + y, *args, keepdims=keepdims, **kwargs)
+def _np_sum(a, axis=None, dtype=None, out=None, keepdims=False, initial=None, where=True):
+    return reduce(lambda x, y: x + y, a, axis, keepdims, initial, where, identity=0)
 
 
 @_array_fn(np.mean)
-def _np_mean(a, **kwargs):
-    r = reduce(lambda _a, _b: _a + _b, a, **kwargs)
-    size = r.size if isinstance(r, FVArray) else 1
-    return r * (size / a.size)
+def _np_mean(a, axis=None, dtype=None, out=None, keepdims=False, *, where=True):
+    r = reduce(lambda x, y: x + y, a, axis, keepdims, where=where, identity=0)
+    if where is True:
+        return r * ((r.size if isinstance(r, FVArray) else 1) / a.size)
+    return r / np.sum(np.broadcast_to(where, a.shape), axis, keepdims=keepdims)
 
 
 @_array_fn(np.amax, np.max)
-def _np_amax(*args, **kwargs):
-    return reduce(_max_of, *args, **kwargs)
+def _np_amax(a, axis=None, out=None, keepdims=False, initial=None, where=True):
+    return reduce(_max_of, a, axis, keepdims, initial, where)
 
 
 @_array_fn(np.amin, np.min)
-def _np_amin(*args, **kwargs):
-    return reduce(_min_of, *args, **kwargs)
+def _np_amin(a, axis=None, out=None, keepdims=False, initial=None, where=True):
+    return reduce(_min_of, a, axis, keepdims, initial, where)
 
 
 @_array_fn(np.argmax)
@@ -641,8 +642,8 @@ def _np_argmin(a, axis=None, out=None, keepdims=False):
 
 
 @_array_fn(np.prod)
-def _np_prod(*args, **kwargs):
-    return reduce(lambda x, y: x * y, *args, **kwargs)
+def _np_prod(a, axis=None, dtype=None, out=None, keepdims=False, initial=None, where=True):
+    return reduce(lambda x, y: x * y, a, axis, keepdims, initial, where, identity=1)
 
 
 _UFUNC_REDUCE[np.add] = _np_sum
@@ -652,17 +653,13 @@ _UFUNC_REDUCE[np.minimum] = _np_amin
 
 
 @_array_fn(np.all)
-def _np_all(x, axis=None, keepdims=False, **kw):
-    _arr = np.array([v.unary_bit_op('any') for v in np.asarray(x).ravel()]).reshape(x.shape)
-    x2 = FVArray(_arr, x.solver_options, hwconf=x.hwconf)
-    return reduce(lambda a, b: a & b, x2, axis=axis, keepdims=keepdims)
+def _np_all(x, axis=None, out=None, keepdims=False, *, where=True):
+    return reduce(lambda a, b: a & b, x.to_bool('any'), axis, keepdims, where=where, identity=1)
 
 
 @_array_fn(np.any)
-def _np_any(x, axis=None, keepdims=False, **kw):
-    _arr = np.array([v.unary_bit_op('any') for v in np.asarray(x).ravel()]).reshape(x.shape)
-    x2 = FVArray(_arr, x.solver_options, hwconf=x.hwconf)
-    return reduce(lambda a, b: a | b, x2, axis=axis, keepdims=keepdims)
+def _np_any(x, axis=None, out=None, keepdims=False, *, where=True):
+    return reduce(lambda a, b: a | b, x.to_bool('any'), axis, keepdims, where=where, identity=0)
 
 
 _UFUNC_REDUCE[np.logical_and] = _np_all

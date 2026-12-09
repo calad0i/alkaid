@@ -5,7 +5,7 @@ from math import prod
 from typing import TypeVar
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 if typing.TYPE_CHECKING:
     from ..fixed_variable import FVariable
@@ -96,14 +96,22 @@ def reduce(
     arr: TA,
     axis: int | np.integer | Sequence[int | np.integer] | None = None,
     keepdims: bool = False,
+    initial: float | None = None,
+    where: ArrayLike = True,
+    identity: float | None = None,
 ) -> TA:
-    """
-    Reduce the array by the operator over the specified axis.
-    """
+    """Reduce the array by the operator over the specified axis."""
     from ..fixed_variable_array import FVArray
 
+    if where is not True:
+        fill = initial if identity is None else identity
+        if fill is None:
+            raise ValueError('reduction operation does not have an identity, so to use a where mask one has to specify initial')
+        arr = np.where(where, arr, fill)  # type: ignore
     flat, target_shape, _ = _prepare_reduce(arr, axis, keepdims)
-    r = np.array([_reduce(operator, flat[i]) for i in range(flat.shape[0])]).reshape(target_shape)
+    r = np.array(
+        [_reduce(operator, flat[i] if initial is None else [*flat[i], initial]) for i in range(flat.shape[0])]  # type: ignore
+    ).reshape(target_shape)
 
     if isinstance(arr, FVArray):
         r = FVArray(r, arr.solver_options, hwconf=arr.hwconf)
