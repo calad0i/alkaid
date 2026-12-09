@@ -31,7 +31,7 @@ def _conv(
     """conv operation on patches.
 
     Assumes ``patches`` layout is ``(batch, *out_spa, K_vol * groups * C_in_per_g)``
-    with kernel-position outermost, groups next, ``C_in_per_g`` innermost — the layout
+    with kernel-position outermost, groups next, ``C_in_per_g`` innermost - the layout
     produced by :func:`extract_patches` when input channels are split contiguously
     across groups.
     """

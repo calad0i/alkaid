@@ -129,7 +129,7 @@ torch_numpy_unary_map: dict[str, Callable] = {
 
 
 # Names whose torch signature accepts extra kwargs (alpha, min_val, max_val, ...)
-# or structural positional args (weight, start_dim) — registered explicitly in
+# or structural positional args (weight, start_dim) - registered explicitly in
 # functional.py instead so the unary-map shim doesn't shadow them.
 _EXPLICIT_IN_FUNCTIONAL = {'elu', 'flatten', 'hardtanh', 'leaky_relu', 'linear', 'prelu'}
 

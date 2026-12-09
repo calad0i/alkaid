@@ -112,13 +112,13 @@ def searchsorted(
     sorter : str or None
         Implementation strategy.
 
-        * ``'thermometer'`` — N parallel comparators + tree-sum.  Works for
+        * ``'thermometer'`` - N parallel comparators + tree-sum.  Works for
           both constant and symbolic edges.  Good for short edge arrays
           where all comparisons fit in one pipeline stage.
-        * ``'bsearch'`` — binary search with msb_mux trees.
+        * ``'bsearch'`` - binary search with msb_mux trees.
           Uses ceil(log2(N+1)) sequential stages; each stage maps to a
           pipeline stage.  Works with both constant and symbolic edges.
-        * ``None`` (default) — ``'thermometer'`` when ``len(a) <= 8`` or
+        * ``None`` (default) - ``'thermometer'`` when ``len(a) <= 8`` or
           *a* is a FVArray, ``'bsearch'`` otherwise.
     """
     from ..fixed_variable import FVariable

@@ -416,8 +416,8 @@ def build_xls_function(sol: CombLogic, fn_name: str = 'alir_fn') -> tuple[Packag
 def build_xls_io_wrapper(sol: CombLogic, fn_name: str = 'alir_fn') -> tuple[Package, Function]:
     """Build an XLS function with unpacked array I/O.
 
-    Input:  bits[max_inp_bw][N_inp]  — array of uniform-width input elements
-    Output: bits[max_out_bw][N_out]  — array of uniform-width output elements
+    Input:  bits[max_inp_bw][N_inp] - array of uniform-width input elements
+    Output: bits[max_out_bw][N_out] - array of uniform-width output elements
 
     Uses RTL-style uniform bit layout: max_bw = max(k) + max(i) + max(f).
     Each element is LSB-aligned at bit offset max(f) - f_j within its slot.

@@ -174,7 +174,7 @@ class ReplayPReLU(ReplayModuleBase):
 
 
 class ReplaySimpleActivation(ReplayModuleBase):
-    """Pure functions of a single input — dispatched by class name."""
+    """Pure functions of a single input - dispatched by class name."""
 
     handles = (
         torch.nn.Sigmoid,
