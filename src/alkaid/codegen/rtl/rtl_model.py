@@ -306,8 +306,10 @@ class RTLModel:
                 self.fsm = logic
             else:
                 self.fsm = copy(logic)
-                for name, comb in self.fsm.logic.items():
-                    self.fsm.logic[name] = add_surrogate(dead_code_elimin(fuse_ternary_adders(comb)), _skip_op8_cost=True)
+                self.fsm.logic = {
+                    name: add_surrogate(dead_code_elimin(fuse_ternary_adders(comb)), _skip_op8_cost=True)
+                    for name, comb in logic.logic.items()
+                }
 
         _validate_period0_comb_only(self.fsm)
         self._signals = self.fsm.inp_signals + self.fsm.out_signals
