@@ -1,10 +1,14 @@
+from __future__ import annotations
+
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from copy import copy
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from warnings import warn
 
-from ...stateful import FSM, Conn, Signal
+if TYPE_CHECKING:
+    from ..fsm import FSM, Signal
 
 _VHDL_IDENT_RE = re.compile(r'^[A-Za-z](?:_?[A-Za-z0-9])*$')
 _VERILOG_IDENT_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
@@ -190,6 +194,8 @@ def _sanitize_map(names: Iterable[str], taken: set[str], reserved: set[str], *, 
 
 
 def _rename_fsm(fsm: FSM, logic_map: Mapping[str, str], sig_map: Mapping[str, str]) -> FSM:
+    from ..fsm import FSM, Conn
+
     def _rename_sig(sig: Signal) -> Signal:
         out_sig = copy(sig)
         out_sig.name = sig_map.get(sig.name, sig.name)
@@ -217,7 +223,7 @@ def _rename_fsm(fsm: FSM, logic_map: Mapping[str, str], sig_map: Mapping[str, st
 
 def sanitize_hdl_fsm(fsm: FSM, flavor: str = 'vhdl', top_name: str | None = None) -> FSM:
     """Lower FSM logic and signal names to valid, collision-free HDL identifiers for ``flavor``."""
-    from .verilog.lookup import lookup_name, lookup_ops
+    from ...codegen.rtl.verilog.lookup import lookup_name, lookup_ops
 
     spec = _get_spec(flavor)
     norm = spec.norm

@@ -2,8 +2,8 @@ from math import ceil, log2
 
 import numpy as np
 
+from ....stateful.passes import hdl_unit_reserved, sanitize_hdl_ident
 from ....types import CombLogic
-from ..names import hdl_unit_reserved, sanitize_hdl_ident
 from .lookup import lookup_name
 from .ternary import ternary_line
 

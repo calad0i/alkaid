@@ -3,8 +3,8 @@ from collections.abc import Sequence
 import numpy as np
 
 from ....stateful import FSM, Conn, Signal
+from ....stateful.passes import hdl_unit_reserved, sanitize_hdl_fsm, sanitize_hdl_ident
 from ....types import Precision
-from ..names import hdl_unit_reserved, sanitize_hdl_fsm, sanitize_hdl_ident
 from .comb import comb_logic_gen
 from .io_map import BitMap, gen_io_map
 from .lookup import lookup_source

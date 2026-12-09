@@ -13,11 +13,11 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ...stateful import FSM, Signal
+from ...stateful.passes import hdl_unit_reserved, sanitize_hdl_fsm, sanitize_hdl_ident
 from ...trace.passes import add_surrogate, dead_code_elimin, fuse_ternary_adders
 from ...trace.pipeline import to_pipeline
 from ...types import CombLogic, Precision
 from ._utils import canon_name, run_make_build, verilator_warn_suppression
-from .names import hdl_unit_reserved, sanitize_hdl_fsm, sanitize_hdl_ident
 
 P_I64 = ctypes.POINTER(ctypes.c_int64)
 P_F64 = ctypes.POINTER(ctypes.c_double)
