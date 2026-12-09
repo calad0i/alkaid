@@ -23,7 +23,10 @@ def _rst_literal(sig: Signal) -> str:
 
 
 def _padded_prec(precs: Sequence[Precision]) -> Precision:
-    kif = np.max(precs, axis=0)
+    nz = [p for p in precs if sum(p) > 0]
+    if not nz:
+        return Precision(False, 0, 1)
+    kif = np.max(nz, axis=0)
     return Precision(bool(kif[0]), int(kif[1]), int(kif[2]))
 
 
@@ -150,10 +153,12 @@ def _header(fsm: FSM, entity: str, pad: bool) -> str:
     def width(sig: Signal) -> int:
         return sig.size * sum(_padded_prec(sig.precisions)) if pad else sig.width
 
-    ports = [f'{sig.name}: in std_logic_vector({width(sig) - 1} downto 0)' for sig in fsm.inp_signals]
+    ports = [f'{sig.name}: in std_logic_vector({width(sig) - 1} downto 0)' for sig in fsm.inp_signals if pad or sig.width]
     if any(sig.reg for sig in fsm.signals.values()):
         ports = ['clk: in std_logic'] + ports
-    ports += [f'{sig.name}: out std_logic_vector({width(sig) - 1} downto 0)' for sig in fsm.out_signals]
+    ports += [f'{sig.name}: out std_logic_vector({width(sig) - 1} downto 0)' for sig in fsm.out_signals if pad or sig.width]
+    if not ports:
+        return f'entity {entity} is\nend entity {entity};'
     ports_str = ';\n    '.join(ports)
     return f"""entity {entity} is port(
     {ports_str}
@@ -179,8 +184,10 @@ def fsm_logic_gen(
         init = f' := {_rst_literal(sig)}' if sig.reg and sig.rst_to is not None else ''
         declarations.append(f'signal {sig.name}: std_logic_vector({sig.width - 1} downto 0){init};')
     if no_shreg:
-        declarations.append('attribute shreg_extract: string;')
-        declarations += [f'attribute shreg_extract of {sig.name}: signal is "no";' for sig in fsm.signals.values() if sig.reg]
+        regs = [sig for sig in fsm.signals.values() if sig.reg]
+        if regs:
+            declarations.append('attribute shreg_extract: string;')
+            declarations += [f'attribute shreg_extract of {sig.name}: signal is "no";' for sig in regs]
 
     instances = [
         f'inst_{logic}: entity work.{logic} port map(model_inp=>INTERNAL_{logic}_inp, model_out=>INTERNAL_{logic}_outp);'
@@ -224,19 +231,24 @@ def generate_io_wrapper(fsm: FSM, module_name: str, timescale: str | None = None
     module_name = sanitize_hdl_ident(module_name, flavor='vhdl', reserved=hdl_unit_reserved('vhdl'))
     fsm = sanitize_hdl_fsm(fsm, flavor='vhdl', top_name=module_name)
     del timescale
-    ports = fsm.inp_signals + fsm.out_signals
+    inp_sigs = [sig for sig in fsm.inp_signals if sig.width]
+    out_sigs = [sig for sig in fsm.out_signals if sig.width]
+    ports = inp_sigs + out_sigs
     packed = {sig.name: f'p{i}' for i, sig in enumerate(ports)}
     declarations = [f'signal {packed[sig.name]}: std_logic_vector({sig.width - 1} downto 0);' for sig in ports]
 
     assignments = []
-    for sig in fsm.inp_signals:
+    for sig in inp_sigs:
         assignments += _mapped_assignments(
             gen_io_map_sugar(sig.precisions, direction='inp', merge=True)[0], sig.name, packed[sig.name]
         )
     for sig in fsm.out_signals:
-        assignments += _mapped_assignments(
-            gen_io_map_sugar(sig.precisions, direction='out', merge=True)[0], packed[sig.name], sig.name
-        )
+        if sig.width:
+            assignments += _mapped_assignments(
+                gen_io_map_sugar(sig.precisions, direction='out', merge=True)[0], packed[sig.name], sig.name
+            )
+        else:
+            assignments.append(f"{sig.name} <= (others => '0');")
 
     port_map = [f'{sig.name}=>{packed[sig.name]}' for sig in ports]
     if any(sig.reg for sig in fsm.signals.values()):
@@ -244,7 +256,13 @@ def generate_io_wrapper(fsm: FSM, module_name: str, timescale: str | None = None
 
     decls = '\n    '.join(declarations)
     assigns = '\n    '.join(assignments)
-    port_map_str = ',\n        '.join(port_map)
+    if port_map:
+        port_map_str = ',\n        '.join(port_map)
+        inst = f"""{module_name}_inst: entity work.{module_name} port map(
+        {port_map_str}
+    );"""
+    else:
+        inst = f'{module_name}_inst: entity work.{module_name};'
     return f"""library ieee;
 use ieee.std_logic_1164.all;
 
@@ -255,9 +273,7 @@ architecture rtl of {module_name}_wrapper is
 begin
     {assigns}
 
-    {module_name}_inst: entity work.{module_name} port map(
-        {port_map_str}
-    );
+    {inst}
 
 end architecture rtl;
 """

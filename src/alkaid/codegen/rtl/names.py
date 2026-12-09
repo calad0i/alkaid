@@ -209,8 +209,9 @@ def _rename_fsm(fsm: FSM, logic_map: Mapping[str, str], sig_map: Mapping[str, st
         for conn in fsm.comb_conns + fsm.reg_conns
     )
     logic = {logic_map.get(name, name): comb for name, comb in fsm.logic.items()}
-    out = FSM(logic, conns, _sorted=True)
-    out.signals = {sig_map.get(name, name): _rename_sig(sig) for name, sig in fsm.signals.items()}
+    orphan_signals = tuple(_rename_sig(sig) for sig in fsm.orphan_signals)
+    out = FSM(logic, conns, orphan_signals=orphan_signals, _sorted=True)
+    out._signals = {sig_map.get(name, name): _rename_sig(sig) for name, sig in fsm._signals.items()}
     return out
 
 

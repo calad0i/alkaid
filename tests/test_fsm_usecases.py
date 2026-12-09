@@ -694,3 +694,47 @@ def test_hdl_identifier_sanitization(temp_directory, rtl_flavor):
     model.soft_reset()
     got = model.run({'0in': x}, steps=len(x), extra_steps=2)
     np.testing.assert_array_equal(got['out-put_'], ref['out-put_'])
+
+
+def test_zero_bit_const_prop_orphan_and_disjoint_io(temp_directory, rtl_flavor):
+    z_comb = _trace_comb([0], [4], [0], lambda x: quantize(x[0] * 0, 0, 0, 0))
+    c_comb = _trace_comb([0], [0], [0], lambda x: quantize(x[0] * 0 + 3, 0, 2, 0))
+    add_comb = _trace_comb([0, 0], [4, 2], [0, 0], lambda x: quantize(x[0] + x[1], 0, 5, 0))
+    sz_in, sz_out = _comb_io_signals('zblk', z_comb)
+    sc_in, sc_out = _comb_io_signals('cblk', c_comb)
+    sa_in, sa_out = _comb_io_signals('add', add_comb)
+
+    s0 = ModuloSchedule((0,), 1)
+    s1 = ModuloSchedule((1,), 1)
+    x = Signal('x', True, ((0, 4, 0),), reg=False, schedule=s0, mode='r')
+    orphan_in = Signal('orphan_in', True, ((0, 4, 0),), reg=False, schedule=s0, mode='r')
+    z_ctrl = Signal('z_ctrl', True, ((0, 0, 0),), reg=False, schedule=s0, mode='r')
+    hi_in = Signal('hi_in', True, ((0, 4, -2),), reg=False, schedule=s0, mode='r')
+    z_int = Signal('z_int', False, ((0, 0, 0),), reg=True, mode='rw', rst_if=z_ctrl, rst_to=(0,))
+    acc = Signal('acc', False, ((0, 5, 0),), reg=True, mode='rw', rst_if=z_ctrl, rst_to=(0,))
+    y = Signal('y', True, ((0, 5, 0),), reg=False, schedule=s1, mode='w')
+    z_out = Signal('z_out', True, ((0, 0, 0),), reg=False, schedule=s1, mode='w')
+    lo_out = Signal('lo_out', True, ((0, -2, 4),), reg=False, schedule=s0, mode='w')
+
+    conns = (
+        Conn(orphan_in, sz_in), Conn(sz_out, z_int), Conn(z_int, z_out), Conn(z_int, sc_in),
+        Conn(x, sa_in[0:1]), Conn(sc_out, sa_in[1:2]), Conn(sa_out, acc), Conn(acc, y), Conn(hi_in, lo_out),
+    )  # fmt: skip
+    fsm = FSM({'zblk': z_comb, 'cblk': c_comb, 'add': add_comb}, conns)
+    assert all(s.width > 0 for s in fsm.internal_signals)
+    assert {s.name for s in fsm.orphan_signals} == {'orphan_in', 'z_ctrl', 'z_out'}
+    save_path = Path(temp_directory) / f'{rtl_flavor}.json.gz'
+    fsm.save(save_path)
+    assert FSM.load(save_path) == fsm
+
+    data = {
+        'x': np.array([0, 1, 2, 5, 10], dtype=np.float64),
+        'orphan_in': np.array([9, 8, 7, 6, 5], dtype=np.float64),
+        'z_ctrl': np.zeros(5, dtype=np.float64),
+        'hi_in': np.array([0, 4, 8, 12, 4], dtype=np.float64),
+    }
+    ref, got = _run_both(fsm, data, 'zero_disjoint_top', Path(temp_directory) / rtl_flavor / 'zero_disjoint', rtl_flavor)
+    np.testing.assert_array_equal(got['y'], ref['y'])
+    np.testing.assert_array_equal(got['y'][:, 0], data['x'] + 3.0)
+    np.testing.assert_array_equal(got['lo_out'], 0.0)
+    np.testing.assert_array_equal(got['z_out'], ref['z_out'])

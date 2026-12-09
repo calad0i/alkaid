@@ -30,7 +30,10 @@ def _verilator_ident(name: str) -> str:
 
 
 def _padded_precision(sig: Signal) -> Precision:
-    kif = np.max(sig.precisions, axis=0)
+    nz = [p for p in sig.precisions if sum(p) > 0]
+    if not nz:
+        return Precision(False, 0, 1)
+    kif = np.max(nz, axis=0)
     return Precision(bool(kif[0]), int(kif[1]), int(kif[2]))
 
 
@@ -65,7 +68,7 @@ def _ptr(arr: np.ndarray, pointer_t):
 
 def _validate_period0_comb_only(fsm: FSM):
     has_period0_schedule = any(sig.schedule is not None and sig.schedule.period == 0 for sig in fsm.inp_signals + fsm.out_signals)
-    has_register = any(sig.reg for sig in fsm.signals.values())
+    has_register = any(sig.reg and (sig.mode != 'r' or sig.rst_if is not None) for sig in fsm.signals.values())
     if has_period0_schedule and has_register:
         raise ValueError('period-0 schedules are only valid for combinational FSMs with no registers')
 
@@ -406,7 +409,7 @@ class RTLModel:
                     'reg_bits': self.reg_bits,
                     'latency': self.latency,
                     'clock_period': self._clock_period,
-                    'max_comb_delay': max(comb.latency[1] for comb in self.fsm.logic.values()),
+                    'max_comb_delay': max((comb.latency[1] for comb in self.fsm.logic.values()), default=0.0),
                     'clock_uncertainty': self._clock_uncertainty,
                     'io_delay_min': self._io_delay_minmax[0],
                     'io_delay_max': self._io_delay_minmax[1],
@@ -672,7 +675,7 @@ class RTLModel:
 
         n_regs = sum(sig.width for sig in self.fsm.signals.values() if sig.reg)
         sum_cost = sum(comb.cost for comb in self.fsm.logic.values())
-        max_comb_delay = max(comb.latency[1] for comb in self.fsm.logic.values())
+        max_comb_delay = max((comb.latency[1] for comb in self.fsm.logic.values()), default=0.0)
         n_comb_block = len(self.fsm.logic)
         INP = '\n     '.join(f'{sig.name}[{sig.size}] ({sig.width} bits)' for sig in self.fsm.inp_signals)
         OUT = '\n     '.join(f'{sig.name}[{sig.size}] ({sig.width} bits)' for sig in self.fsm.out_signals)

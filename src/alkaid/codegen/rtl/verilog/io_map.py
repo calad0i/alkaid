@@ -47,12 +47,13 @@ def gen_io_map(
         int0, frac0 = sum(p0[:2]), p0[2]
         int1, frac1 = sum(p1[:2]), p1[2]
 
-        n_rightpad = frac1 - frac0
+        # Clamp to lane width when bit ranges do not overlap.
+        n_rightpad = min(frac1 - frac0, int1 + frac1)
         if n_rightpad > 0:
             bw_map.append(BitMap((-1, -1), (idx1, idx1 + n_rightpad)))
             idx1 += n_rightpad
         else:
-            idx0 -= n_rightpad
+            idx0 -= max(n_rightpad, -(int0 + frac0))
 
         n_copy = min(int0, int1) + min(frac0, frac1)
         if n_copy > 0:
@@ -60,16 +61,16 @@ def gen_io_map(
             idx0 += n_copy
             idx1 += n_copy
 
-        n_leftpad = int1 - int0
+        n_leftpad = min(int1 - int0, int1 + frac1)
         if n_leftpad > 0:
-            if p0.signed:
+            if p0.signed and int0 + frac0 > 0:
                 _map = BitMap((idx0 - 1, idx0), (idx1, idx1 + n_leftpad))
             else:
                 _map = BitMap((-1, -1), (idx1, idx1 + n_leftpad))
             idx1 += n_leftpad
             bw_map.append(_map)
         else:
-            idx0 -= n_leftpad
+            idx0 -= max(n_leftpad, -(int0 + frac0))
 
     _reg_copy = [b for b in bw_map if b._type == 2]
     _bcast_copy = [b for b in bw_map if b._type == 1]

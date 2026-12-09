@@ -6,13 +6,15 @@ from dataclasses import dataclass, field
 from enum import Enum
 from functools import cached_property
 from pathlib import Path
-from typing import TypeVar
 
 import numpy as np
 from quantizers import fixed_quantize
 
-from ..types import ALIR_SPEC_VERSION, CombLogic, JSONEncoder, Precision, _quantize
+from ..types import CombLogic, JSONEncoder, Precision, _quantize
 from .ordering import topo_check_and_sort
+from .passes import propagate_constants
+
+FSM_SPEC_VERSION = 5
 
 
 class Dir(Enum):
@@ -321,50 +323,6 @@ def _init_buf(sig: Signal) -> np.ndarray:
     return buf
 
 
-def _remove_const_logic(logic: dict[str, CombLogic], conns: Sequence[Conn]) -> tuple[dict[str, CombLogic], tuple[Conn, ...]]:
-
-    _logic, conns = copy(logic), copy(conns)
-    const_signals: dict[str, Signal] = {}
-    for name, comb in logic.items():
-        if comb.shape[0] != 0:
-            continue
-        rst_to = tuple(map(float, comb([], quantize=False)))
-        precisions = tuple(qint.kif for qint in comb.out_qint)
-        const_signals[f'INTERNAL_{name}_outp'] = Signal(
-            f'INTERNAL_{name}_const',
-            exposed=False,
-            precisions=precisions,
-            rst_if=None,
-            rst_to=rst_to,
-            reg=True,
-            mode='r',
-        )
-        del _logic[name]
-
-    if not const_signals:
-        return logic, tuple(conns)
-    logic = _logic
-
-    T = TypeVar('T', Signal, None)
-
-    def remap_sig(sig: T) -> T:
-        if sig is None or sig.name not in const_signals:
-            return sig
-        const = const_signals[sig.name]
-        return const[sig.view[0] : sig.view[1]]
-
-    def remap_conn(conn: Conn):
-        return Conn(
-            remap_sig(conn.src),
-            conn.dst,
-            enable_if=remap_sig(conn.enable_if),  # type: ignore
-            alt_src=remap_sig(conn.alt_src),  # type: ignore
-        )
-
-    conns = tuple(remap_conn(conn) for conn in conns)
-    return logic, conns
-
-
 class FSM:
     """Finite State Machine representation with combinational logic and register connections."""
 
@@ -372,10 +330,9 @@ class FSM:
         self,
         logic: dict[str, CombLogic],
         conns: tuple[Conn, ...],
-        _sorted=False,
+        orphan_signals: Sequence[Signal] = (),
+        _sorted: bool = False,
     ):
-        if not _sorted:
-            logic, conns = _remove_const_logic(logic, conns)
         self.logic = logic
 
         for conn in conns:
@@ -390,13 +347,20 @@ class FSM:
         self.reg_conns = tuple(conn for conn in conns if conn.clocked)
 
         self._set_signals(conns)
+        self.orphan_signals: tuple[Signal, ...] = tuple(s.raw for s in orphan_signals if s.name not in self._signals)
 
         if not _sorted:
             comb_conns = tuple(topo_check_and_sort(comb_conns))
         self.comb_conns = comb_conns
+        if not _sorted:
+            propagate_constants(self)
         _check_single_assignment(self.reg_conns)
 
         self._has_emu = False
+
+    @property
+    def signals(self) -> dict[str, Signal]:
+        return self._signals | {s.name: s for s in self.orphan_signals}
 
     @property
     def inp_signals(self) -> tuple[Signal, ...]:
@@ -426,10 +390,16 @@ class FSM:
                     signals[sig.name].read()
                 if 'w' in sig.mode:
                     signals[sig.name].write()
+                if signals[sig.name].rst_if is None and sig.rst_if is not None:
+                    signals[sig.name].rst_if = sig.rst_if
+                if signals[sig.name]._rst_to is None and sig._rst_to is not None:
+                    signals[sig.name]._rst_to = sig._rst_to
             if sig.rst_if is not None:
+                sig.rst_if.read()
                 _add_signal(sig.rst_if)
             if sig._dynamic_bias is not None:
                 bias_sig, _ = sig._dynamic_bias
+                bias_sig.read()
                 _add_signal(bias_sig)
 
         for conn in conns:
@@ -437,16 +407,7 @@ class FSM:
                 if sig is not None:
                     _add_signal(sig)
 
-        # for name, comb in self.logic.items():
-        #     sig_in, sig_out = _comb_io_signals(name, comb)
-        #     if sig_in.name not in signals:
-        #         signals[sig_in.name] = sig_in
-        #     if sig_out.name not in signals:
-        #         signals[sig_out.name] = sig_out
-        # assert sig_in.name in signals, f'Comb logic {name} input signal {sig_in.name} not found in connections'
-        # assert sig_out.name in signals, f'Comb logic {name} output signal {sig_out.name} not found in connections'
-
-        self.signals = signals
+        self._signals = signals
 
     @property
     def wires(self) -> dict[str, Signal]:
@@ -459,11 +420,12 @@ class FSM:
     def to_dict(self) -> dict:
         return {
             'meta': 'ALIRFSM',
-            'spec_version': ALIR_SPEC_VERSION,
+            'spec_version': FSM_SPEC_VERSION,
             'fsm': {
                 'logic': dict(self.logic),
                 'conns': self.comb_conns + self.reg_conns,
                 'signal_order': list(self.signals),
+                'orphan_signals': self.orphan_signals,
             },
         }
 
@@ -471,13 +433,14 @@ class FSM:
     def from_dict(cls, d: dict, raw: bool = False) -> 'FSM':
         if not raw:
             assert d['meta'] == 'ALIRFSM', 'Not an ALIR FSM'
-            assert d['spec_version'] == ALIR_SPEC_VERSION, f'Unsupported ALIR spec version {d["spec_version"]}'
+            assert d['spec_version'] in (4, FSM_SPEC_VERSION), f'Unsupported FSM spec version {d["spec_version"]}'
             d = d['fsm']
 
         logic = {name: CombLogic.from_dict(cl, raw=True) for name, cl in d['logic'].items()}
         conns = tuple(Conn.from_dict(c) for c in d['conns'])
-        fsm = cls(logic, conns, _sorted=True)
-        fsm.signals = {name: fsm.signals[name] for name in d['signal_order']}
+        orphan_signals = tuple(Signal.from_list(s) for s in d.get('orphan_signals', ()))
+        fsm = cls(logic, conns, orphan_signals=orphan_signals, _sorted=True)
+        fsm._signals = {name: fsm._signals[name] for name in d['signal_order'] if name in fsm._signals}
         return fsm
 
     def save(self, path: str | Path, compresslevel: int = 6):
@@ -526,7 +489,12 @@ class FSM:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, FSM):
             return False
-        return self.logic == other.logic and self.comb_conns == other.comb_conns and self.reg_conns == other.reg_conns
+        return (
+            self.logic == other.logic
+            and self.comb_conns == other.comb_conns
+            and self.reg_conns == other.reg_conns
+            and self.orphan_signals == other.orphan_signals
+        )
 
 
 class FSMEmu:

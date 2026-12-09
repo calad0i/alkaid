@@ -154,7 +154,10 @@ def gen_assignments_conn(conn: Conn) -> str:
 
 
 def _padded_prec(prec: Sequence[Precision]) -> Precision:
-    kif = np.max(prec, axis=0)
+    nz = [p for p in prec if sum(p) > 0]
+    if not nz:
+        return Precision(False, 0, 1)
+    kif = np.max(nz, axis=0)
     return Precision(bool(kif[0]), int(kif[1]), int(kif[2]))
 
 
@@ -171,18 +174,18 @@ def _to_def_str(sig: Signal, pad=False, force_wire: bool = False) -> str:
 
 
 def to_header(fsm: FSM, name: str, pad: bool):
-    inputs = [f'input {_to_def_str(sig, pad)}' for sig in fsm.inp_signals]
-    if pad:
-        inputs = ['// verilator lint_off UNUSEDSIGNAL'] + inputs + ['// verilator lint_on UNUSEDSIGNAL']
+    inputs = [f'input {_to_def_str(sig, pad)}' for sig in fsm.inp_signals if pad or sig.width]
 
     need_clk = any(sig.reg for sig in fsm.signals.values())
     if need_clk:
         inputs = ['input clk'] + inputs
 
-    outputs = [f'output {_to_def_str(sig, pad, force_wire=pad)}' for sig in fsm.out_signals]
+    outputs = [f'output {_to_def_str(sig, pad, force_wire=pad)}' for sig in fsm.out_signals if pad or sig.width]
 
     io_defs = ',\n    '.join(inputs + outputs)
-    module_header = f'module {name} (\n    {io_defs}\n);'
+    module_header = f'module {name} (\n    {io_defs}\n);' if io_defs else f'module {name} ();'
+    if pad:
+        module_header = f'// verilator lint_off UNUSEDSIGNAL\n{module_header}\n// verilator lint_on UNUSEDSIGNAL'
     return module_header
 
 
@@ -273,22 +276,32 @@ def generate_io_wrapper(fsm: FSM, module_name: str, timescale: str | None = '`ti
     module_name = sanitize_hdl_ident(module_name, flavor='verilog', reserved=hdl_unit_reserved('verilog'))
     fsm = sanitize_hdl_fsm(fsm, flavor='verilog', top_name=module_name)
 
+    inp_sigs = [sig for sig in fsm.inp_signals if sig.width]
+    out_sigs = [sig for sig in fsm.out_signals if sig.width]
+    ports = inp_sigs + out_sigs
+
     header = to_header(fsm, f'{module_name}_wrapper', True)
-    declares = [f'wire [{signal.width - 1}:0] {signal.name}_packed;' for signal in fsm.inp_signals + fsm.out_signals]
+    declares = [f'wire [{signal.width - 1}:0] {signal.name}_packed;' for signal in ports]
     assignments = []
-    for sig in fsm.inp_signals:
+    for sig in inp_sigs:
         map_inp, _ = gen_io_map_sugar(sig.precisions, direction='inp', merge=True)
         assignments += gen_assignments(map_inp, sig.name, f'{sig.name}_packed', False)
     for sig in fsm.out_signals:
-        map_out, _ = gen_io_map_sugar(sig.precisions, direction='out', merge=True)
-        assignments += gen_assignments(map_out, f'{sig.name}_packed', sig.name, False)
+        if sig.width:
+            map_out, _ = gen_io_map_sugar(sig.precisions, direction='out', merge=True)
+            assignments += gen_assignments(map_out, f'{sig.name}_packed', sig.name, False)
+        else:
+            assignments.append(f"assign {sig.name} = {sig.size}'b0;")
 
     clocked = any(sig.reg for sig in fsm.signals.values())
-    port_assignments = [f'.{signal.name}({signal.name}_packed)' for signal in fsm.inp_signals + fsm.out_signals]
+    port_assignments = [f'.{signal.name}({signal.name}_packed)' for signal in ports]
     if clocked:
         port_assignments = ['.clk(clk)'] + port_assignments
-    port_assignments_str = ',\n        '.join(port_assignments)
-    port_assignments_str = f'{module_name} {module_name}_inst (\n        {port_assignments_str}\n    );'
+    if port_assignments:
+        port_assignments_str = ',\n        '.join(port_assignments)
+        port_assignments_str = f'{module_name} {module_name}_inst (\n        {port_assignments_str}\n    );'
+    else:
+        port_assignments_str = f'{module_name} {module_name}_inst ();'
 
     module_body = '\n    '.join(declares) + '\n\n    ' + '\n    '.join(assignments) + '\n\n    ' + port_assignments_str
     module = f'{header}\n\n{module_body}\n\nendmodule\n'
