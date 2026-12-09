@@ -50,7 +50,7 @@ functions = {
     'mean': lambda x, w: np.mean(x, axis=-1, keepdims=True, where=[True, False] * 4),
     'sum': lambda x, w: np.sum(x, axis=np.int64(-1), keepdims=True, where=x > 0),
     'ufunc_reduce': _per_sample(lambda x: np.add.reduce(x.reshape(2, 4))),
-    'usum': lambda x, w: x.sum(axis=-1, keepdims=True),
+    'usum': lambda x, w: x.sum(axis=-1, keepdims=True) + np.sum(x[..., :0], axis=-1, keepdims=True),
     'clip0': lambda x, w: np.clip(x, -1.0, 2.0),
     'clip1': lambda x, w: np.clip(x[..., :4], x[..., 4:8], 1.5),
     'dot0': lambda x, w: np.dot(x, w),

@@ -87,7 +87,7 @@ def _prepare_reduce(arr: np.ndarray, axis: int | np.integer | Sequence[int | np.
         target_shape = tuple(d for ax, d in enumerate(arr.shape) if ax not in axis)
 
     dim_contract = prod(arr.shape[a] for a in axis)
-    flat = np.transpose(arr, xpose_axis).reshape(-1, dim_contract)
+    flat = np.transpose(arr, xpose_axis).reshape(prod(target_shape), dim_contract)
     return flat, target_shape, dim_contract
 
 
@@ -108,7 +108,11 @@ def reduce(
         if fill is None:
             raise ValueError('reduction operation does not have an identity, so to use a where mask one has to specify initial')
         arr = np.where(where, arr, fill)  # type: ignore
-    flat, target_shape, _ = _prepare_reduce(arr, axis, keepdims)
+    flat, target_shape, dim_contract = _prepare_reduce(arr, axis, keepdims)
+    if initial is None and not dim_contract:
+        if identity is None:
+            raise ValueError('zero-size array to reduction operation which has no identity')
+        initial = identity
     r = np.array(
         [_reduce(operator, flat[i] if initial is None else [*flat[i], initial]) for i in range(flat.shape[0])]  # type: ignore
     ).reshape(target_shape)
