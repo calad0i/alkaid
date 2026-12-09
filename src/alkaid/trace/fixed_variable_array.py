@@ -660,14 +660,20 @@ _UFUNC_REDUCE[np.add] = _np_sum
 _UFUNC_REDUCE[np.multiply] = _np_prod
 
 
+def _bool_init(initial):
+    if initial is None:
+        return None
+    return initial.unary_bit_op('any') if isinstance(initial, FVariable) else int(bool(initial))
+
+
 @_array_fn(np.all)
-def _np_all(x, axis=None, out=None, keepdims=False, *, where=True):
-    return reduce(_ufunc_bitwise_and, x.to_bool('any'), axis, keepdims, where=where, identity=1)
+def _np_all(x, axis=None, out=None, keepdims=False, *, where=True, initial=None):
+    return reduce(_ufunc_bitwise_and, x.to_bool('any'), axis, keepdims, _bool_init(initial), where, identity=1)
 
 
 @_array_fn(np.any)
-def _np_any(x, axis=None, out=None, keepdims=False, *, where=True):
-    return reduce(_ufunc_bitwise_or, x.to_bool('any'), axis, keepdims, where=where, identity=0)
+def _np_any(x, axis=None, out=None, keepdims=False, *, where=True, initial=None):
+    return reduce(_ufunc_bitwise_or, x.to_bool('any'), axis, keepdims, _bool_init(initial), where, identity=0)
 
 
 _UFUNC_REDUCE[np.logical_and] = _np_all

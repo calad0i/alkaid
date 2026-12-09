@@ -96,7 +96,7 @@ def reduce(
     arr: TA,
     axis: int | np.integer | Sequence[int | np.integer] | None = None,
     keepdims: bool = False,
-    initial: float | None = None,
+    initial: 'float | FVariable | None' = None,
     where: ArrayLike = True,
     identity: float | None = None,
 ) -> TA:

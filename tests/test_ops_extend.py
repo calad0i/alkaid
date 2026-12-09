@@ -65,6 +65,9 @@ functions = {
     'any1': lambda x, w: np.any((x > 0).reshape(x.shape[:-1] + (2, 4)), axis=-2, keepdims=True),
     'all0': lambda x, w: np.all(x, axis=-1, keepdims=True, where=[True, False, True, True] * 2),
     'all1': lambda x, w: np.all((x > 0).reshape(x.shape[:-1] + (2, 4)), axis=-2, keepdims=True),
+    'logical_reduce_initial': lambda x, w: np.stack(
+        [np.logical_and.reduce(x, axis=-1, initial=False), np.logical_or.reduce(x * 0, axis=-1, initial=1)], axis=-1
+    ),
     'floor': lambda x, w: np.floor(x),
     'sign': lambda x, w: np.sign(x),
     'signbit': lambda x, w: np.signbit(x),
