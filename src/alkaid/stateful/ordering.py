@@ -68,7 +68,8 @@ def topo_check_and_sort(conns: Sequence[Conn]) -> list[Conn]:
         for sig in src_reads:
             rs, re = sig.view
             rkey, rnode = _node(sig.name)
-            _slot(rkey, rnode)['r'].append((rs, re, i))
+            offsets = range(0, len(sig._precisions) - re + 1, sig._dynamic_bias[1]) if sig._dynamic_bias and not sig.reg else (0,)
+            _slot(rkey, rnode)['r'].extend((rs + offset, re + offset, i) for offset in offsets)
 
     # --- no double assignment: write intervals on a signal must be disjoint ---
     for name, ws in writes_by_signal.items():

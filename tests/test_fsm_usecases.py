@@ -282,25 +282,6 @@ def test_sliced_controls_use_packed_bit_offsets(temp_directory, flavor):
 
 
 @pytest.mark.parametrize('consumer_first', (False, True))
-def test_computed_enable_ordering_is_connection_order_independent(consumer_first):
-    select = Signal('select', True, ((0, 1, 0),), reg=False, mode='r')
-    a = Signal('a', True, ((0, 8, 0),), reg=False, mode='r')
-    b = Signal('b', True, ((0, 8, 0),), reg=False, mode='r')
-    enable = Signal('enable', False, ((0, 1, 0),), reg=False, mode='rw')
-    y = Signal('y', True, ((0, 8, 0),), reg=False, mode='w')
-    producer = Conn(select, enable)
-    consumer = Conn(a, y, enable_if=enable, alt_src=b)
-    conns = (consumer, producer) if consumer_first else (producer, consumer)
-    emu = FSMEmu(FSM({}, conns))
-    emu.buffers['select'][:] = 1
-    emu.buffers['a'][:] = 42
-    emu.buffers['b'][:] = 7
-    emu.eval()
-
-    np.testing.assert_array_equal(emu.buffers['y'], np.array([42], dtype=np.float64))
-
-
-@pytest.mark.parametrize('consumer_first', (False, True))
 def test_computed_dynamic_bias_ordering_is_connection_order_independent(consumer_first):
     src_index_in = Signal('src_index_in', True, ((0, 2, 0),), reg=False, mode='r')
     dst_index_in = Signal('dst_index_in', True, ((0, 2, 0),), reg=False, mode='r')
@@ -335,6 +316,76 @@ def test_computed_dynamic_bias_ordering_is_connection_order_independent(consumer
     emu.eval()
 
     np.testing.assert_array_equal(emu.buffers['destination'], np.array([0, 0, 0, 33], dtype=np.float64))
+
+
+def test_fsm_wire_topoordering(temp_directory, rtl_flavor):
+    s0 = ModuloSchedule((0,), 1)
+    comb = _trace_comb([0, 0], [8, 8], [0, 0], lambda x: quantize(x[0] + x[1], 0, 8, 0))
+    comb_in, comb_out = _comb_io_signals('comb', comb)
+
+    din = Signal('din', True, ((0, 8, 0),) * 4, reg=False, schedule=s0, mode='r')
+    sel = Signal('sel', True, ((0, 1, 0),), reg=False, schedule=s0, mode='r')
+    idx_in = Signal('idx_in', True, ((0, 1, 0),), reg=False, schedule=s0, mode='r')
+
+    en = Signal('en', False, ((0, 1, 0),), reg=False, mode='rw')
+    src_a = Signal('src_a', False, ((0, 8, 0),), reg=False, mode='rw')
+    src_b = Signal('src_b', False, ((0, 8, 0),), reg=False, mode='rw')
+    mux_y = Signal('mux_y', False, ((0, 8, 0),), reg=False, mode='rw')
+    chain = Signal('chain', False, ((0, 8, 0),) * 2, reg=False, mode='rw')
+    internal_wire = Signal('INTERNAL_wire', False, ((0, 8, 0),), reg=False, mode='rw')
+    idx = Signal('idx', False, ((0, 1, 0),), reg=False, mode='rw')
+    tmp = Signal('tmp', False, ((0, 8, 0),), reg=False, mode='rw')
+    lanes = Signal('lanes', False, ((0, 8, 0),) * 4, reg=False, mode='rw')
+    lanes_dyn = Signal('lanes', False, ((0, 8, 0),) * 4, reg=False, mode='rw', view=(1, 2), _dynamic_bias=(idx, 2))
+
+    dout = Signal('dout', True, ((0, 8, 0),), reg=False, schedule=s0, mode='w')
+    sum_out = Signal('sum_out', True, ((0, 8, 0),), reg=False, schedule=s0, mode='w')
+
+    conns = (
+        Conn(lanes_dyn, dout),
+        Conn(comb_out, sum_out),
+        Conn(lanes[2:3], comb_in[1:2]),
+        Conn(din[2:3], lanes[2:3]),
+        Conn(internal_wire, comb_in[0:1]),
+        Conn(chain[1:2], internal_wire),
+        Conn(chain[0:1], chain[1:2]),
+        Conn(mux_y, chain[0:1]),
+        Conn(src_a, mux_y, enable_if=en, alt_src=src_b),
+        Conn(din[0:1], src_a),
+        Conn(din[1:2], src_b),
+        Conn(sel, en),
+        Conn(din[0:1], lanes[0:1]),
+        Conn(din[1:2], lanes[1:2]),
+        Conn(idx_in, idx),
+        Conn(tmp, lanes[3:4]),
+        Conn(din[3:4], tmp),
+    )
+    fsm = FSM({'comb': comb}, conns)
+
+    data = {
+        'din': np.array([[10, 20, 30, 40], [11, 22, 33, 44], [5, 6, 7, 8], [200, 100, 50, 90]], dtype=np.float64),
+        'sel': np.array([1, 0, 1, 1], dtype=np.float64),
+        'idx_in': np.array([1, 0, 1, 0], dtype=np.float64),
+    }
+    ref, got = _run_both(fsm, data, 'wire_topo', Path(temp_directory) / rtl_flavor / 'wire_topo', rtl_flavor)
+    np.testing.assert_array_equal(got['dout'], ref['dout'])
+    np.testing.assert_array_equal(got['sum_out'], ref['sum_out'])
+    np.testing.assert_array_equal(got['dout'][:, 0], np.array([40, 22, 8, 100], dtype=np.float64))
+    np.testing.assert_array_equal(got['sum_out'][:, 0], np.array([40, 55, 12, 250], dtype=np.float64))
+
+    gap_conns = (*conns[:3], Conn(lanes_dyn, lanes[2:3]), *conns[4:])
+    gap_got = _fsmemu_run(FSM({'comb': comb}, gap_conns), data, 4)
+    np.testing.assert_array_equal(gap_got['dout'][:, 0], np.array([40, 22, 8, 100], dtype=np.float64))
+    np.testing.assert_array_equal(gap_got['sum_out'][:, 0], np.array([50, 44, 13, 44], dtype=np.float64))
+
+    with pytest.raises(ValueError, match='Double assignment'):
+        FSM({}, (Conn(din[0:2], lanes[0:2]), Conn(din[1:3], lanes[1:3])))
+    with pytest.raises(ValueError, match='self-loop at INTERNAL_'):
+        FSM({'comb': comb}, (Conn(comb_out, comb_in[0:1]),))
+    with pytest.raises(ValueError, match='self-loop on lanes'):
+        FSM({}, (Conn(lanes_dyn, lanes[3:4]),))
+    with pytest.raises(ValueError, match='Combinational loop among conns'):
+        FSM({}, (Conn(src_a, src_b), Conn(src_b, src_a)))
 
 
 def test_counter(temp_directory, rtl_flavor):
