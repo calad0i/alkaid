@@ -137,8 +137,9 @@ def extract_patches(
         a single ``int`` (symmetric on every dim), a sequence of ints (symmetric
         per dim), or a sequence of ``(before, after)`` pairs.
     data_format
-        ``'channels_last'`` or ``'channels_first'``. Output is always
-        channels-last form: ``(batch, *out_spatial, prod(size) * ch)``.
+        ``'channels_last'`` or ``'channels_first'``. Output shape is
+        ``(batch, *out_spatial, prod(size) * ch)`` for ``channels_last`` or
+        ``(batch, prod(size) * ch, *out_spatial)`` for ``channels_first``.
     pad_value
         Fill value for out-of-bounds positions.
     """
@@ -168,7 +169,8 @@ def extract_patches(
         idx_1d_per_dim.append(np.clip(idx, 0, spa_in[i] - 1))
         mask_1d_per_dim.append(mask)
 
-    return _gather_patches(images, spa_in, out_spa, size_t, idx_1d_per_dim, mask_1d_per_dim, pad_value)
+    out = _gather_patches(images, spa_in, out_spa, size_t, idx_1d_per_dim, mask_1d_per_dim, pad_value)
+    return np.moveaxis(out, -1, 1) if data_format == 'channels_first' else out  # type: ignore
 
 
 def extract_patches_transposed(
@@ -185,6 +187,7 @@ def extract_patches_transposed(
 
     Output spatial size per dim:
         ``(in - 1) * stride - pad_before - pad_after + dilation * (size - 1) + output_padding + 1``.
+    Output shape matches ``data_format`` (channels-last or channels-first).
     """
     if data_format == 'channels_first':
         images = np.moveaxis(images, 1, -1)  # type: ignore
@@ -215,4 +218,5 @@ def extract_patches_transposed(
         idx_1d_per_dim.append(np.where(mask, l_in, 0))
         mask_1d_per_dim.append(mask)
 
-    return _gather_patches(images, spa_in, out_spa, size_t, idx_1d_per_dim, mask_1d_per_dim, pad_value)
+    out = _gather_patches(images, spa_in, out_spa, size_t, idx_1d_per_dim, mask_1d_per_dim, pad_value)
+    return np.moveaxis(out, -1, 1) if data_format == 'channels_first' else out  # type: ignore

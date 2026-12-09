@@ -538,6 +538,8 @@ class TestExtractPatches:
             partial(ops.image.extract_patches, size=(2, 2), strides=(1, 1), padding='same'),
             partial(ops.image.extract_patches, size=(2, 1), strides=(1, 2), padding='valid'),
             partial(ops.image.extract_patches, size=(1, 3), strides=(2, 2), padding='same'),
+            partial(ops.image.extract_patches, size=(2, 2), strides=(1, 1), padding='valid', data_format='channels_first'),
+            partial(ops.image.extract_patches, size=(2, 2), strides=(2, 1), padding='same', data_format='channels_first'),
         ],
     )
     def op(self, request):

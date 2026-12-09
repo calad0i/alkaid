@@ -79,13 +79,16 @@ class ReplayConv(ReplayOperationBase):
         else:
             groups = layer.groups
 
+        if layer.data_format == 'channels_first':
+            inputs = np.moveaxis(inputs, 1, -1)  # type: ignore
+
         x = extract_patches(
             inputs,
             size=layer.kernel_size,
             strides=layer.strides,
             dilation_rate=layer.dilation_rate,
             padding=layer.padding,
-            data_format=layer.data_format,
+            data_format='channels_last',
         )
 
         ch_out = kernel.shape[-1]
@@ -131,6 +134,9 @@ class ReplayConvTranspose(ReplayOperationBase):
         else:
             raise ValueError(f'unsupported padding: {layer.padding!r}')
 
+        if layer.data_format == 'channels_first':
+            inputs = np.moveaxis(inputs, 1, -1)  # type: ignore
+
         x = extract_patches_transposed(
             inputs,
             size=layer.kernel_size,
@@ -138,7 +144,7 @@ class ReplayConvTranspose(ReplayOperationBase):
             dilation_rate=dilation,
             padding=pads,
             output_padding=output_padding,
-            data_format=layer.data_format,
+            data_format='channels_last',
             pad_value=0,
         )
         # x: (batch, *out_spa, K_vol * C_in). ConvTranspose is ungrouped in keras.
