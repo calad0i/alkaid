@@ -218,8 +218,7 @@ def test_verilog_dynamic_alt_src_enable_lowers_to_continuous_mux(temp_directory)
     RTLModel(fsm, path, prj_name='dynamic_alt_src_mux', flavor='verilog').write()
     top = (path / 'src' / 'dynamic_alt_src_mux.v').read_text()
 
-    assert 'if (sel) begin: _enabled_y' not in top
-    assert 'begin: _alt_y' not in top
+    assert 'if (sel)' not in top
     assert 'assign y[0:0] = sel ? a[0:0] : b[0:0];' in top
     assert 'assign y[3:3] = sel ? a[3:3] : b[3:3];' in top
 
@@ -228,30 +227,30 @@ def test_verilog_dynamic_alt_src_enable_lowers_to_continuous_mux(temp_directory)
 def test_sliced_controls_use_packed_bit_offsets(temp_directory, flavor):
     _require_hdl(flavor)
     din = Signal('din', True, ((0, 8, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
-    dout = Signal('dout', True, ((0, 8, 0),), reg=False, schedule=ModuloSchedule((1,), 1), mode='w')
+    dout = Signal('dout', True, ((0, 8, 0),) * 2, reg=False, schedule=ModuloSchedule((1,), 1), mode='w')
     controls = Signal('controls', True, ((0, 4, 0), (0, 1, 0), (0, 2, 0)), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
     resets = Signal('resets', True, ((0, 4, 0), (0, 1, 0), (0, 2, 0)), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
-    memory_write = Signal(
+    memory_dyn = Signal(
         'memory',
         False,
-        ((0, 8, 0),) * 4,
+        ((0, 8, 0),) * 5,
         reg=True,
         mode='rw',
         rst_if=resets[1:2],
-        rst_to=(0,) * 4,
+        rst_to=(0, 0, 0, 0, 7),
         view=(0, 1),
         _dynamic_bias=(controls[2:3], 1),
     )
-    memory_read = Signal(
-        'memory',
-        False,
-        ((0, 8, 0),) * 4,
-        reg=True,
-        mode='rw',
-        view=(0, 1),
-        _dynamic_bias=(controls[2:3], 1),
+    memory_tail = memory_dyn.raw[4:5]
+    fsm = FSM(
+        {},
+        (
+            Conn(din, memory_dyn, enable_if=controls[1:2]),
+            Conn(din, memory_tail, enable_if=controls[1:2]),
+            Conn(memory_dyn, dout[0:1]),
+            Conn(memory_tail, dout[1:2]),
+        ),
     )
-    fsm = FSM({}, (Conn(din, memory_write, enable_if=controls[1:2]), Conn(memory_read, dout)))
 
     path = Path(temp_directory) / flavor / 'sliced_control_offsets'
     model = RTLModel(fsm, path, prj_name='sliced_control_offsets', flavor=flavor)
@@ -260,8 +259,8 @@ def test_sliced_controls_use_packed_bit_offsets(temp_directory, flavor):
     top = (path / 'src' / f'sliced_control_offsets.{suffix}').read_text()
 
     if flavor == 'verilog':
-        assert 'if (resets[4]) begin: _reset_memory' in top
-        assert 'if (controls[4]) begin: _enabled_memory' in top
+        assert 'if (resets[4]) begin' in top
+        assert 'if (controls[4]) begin' in top
         assert 'memory[controls[6:5] * 8 +: 8] <= din[7:0];' in top
         assert 'assign dout[7:0] = memory[controls[6:5] * 8 +: 8];' in top
     else:
@@ -279,6 +278,7 @@ def test_sliced_controls_use_packed_bit_offsets(temp_directory, flavor):
     ref, got = _run_both(fsm, data, 'sliced_control_offsets', path, flavor)
     np.testing.assert_array_equal(got['dout'], ref['dout'])
     np.testing.assert_array_equal(got['dout'][:, 0], np.array([0, 42, 0, 7, 42, 0], dtype=np.float64))
+    np.testing.assert_array_equal(got['dout'][:, 1], np.array([7, 42, 42, 7, 7, 7], dtype=np.float64))
 
 
 @pytest.mark.parametrize('consumer_first', (False, True))
@@ -387,6 +387,10 @@ def test_fsm_wire_topoordering(temp_directory, rtl_flavor):
         FSM({}, (Conn(lanes_dyn, lanes[3:4]),))
     with pytest.raises(ValueError, match='Combinational loop among conns'):
         FSM({}, (Conn(src_a, src_b), Conn(src_b, src_a)))
+    r0 = Signal('r', False, ((0, 8, 0),) * 2, reg=True, rst_to=(1, 2), view=(0, 1))
+    r1 = Signal('r', False, ((0, 8, 0),) * 2, reg=True, rst_to=(1, 9), view=(1, 2))
+    with pytest.raises(AssertionError, match='Conflicting declarations'):
+        FSM({}, (Conn(din[0:1], r0), Conn(din[1:2], r1)))
 
 
 def test_counter(temp_directory, rtl_flavor):
@@ -505,7 +509,7 @@ def _dynamic_reset_fsm(w=8, depth=4):
     addr = Signal('addr', True, ((0, a, 0),), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
     din = Signal('din', True, (word,), reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
     dout = Signal('dout', True, (word,), reg=False, schedule=ModuloSchedule((1,), 1), mode='w')
-    mem_w = Signal(
+    mem = Signal(
         'mem',
         False,
         (word,) * depth,
@@ -516,8 +520,7 @@ def _dynamic_reset_fsm(w=8, depth=4):
         view=(0, 1),
         _dynamic_bias=(addr, 1),
     )
-    mem_r = Signal('mem', False, (word,) * depth, reg=True, mode='rw', view=(0, 1), _dynamic_bias=(addr, 1))
-    return FSM({}, (Conn(din, mem_w, enable_if=wr_en), Conn(mem_r, dout)))
+    return FSM({}, (Conn(din, mem, enable_if=wr_en), Conn(mem, dout)))
 
 
 def test_dynamic_view_reset_load_enable(temp_directory, rtl_flavor):

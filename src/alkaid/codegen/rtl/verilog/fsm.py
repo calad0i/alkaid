@@ -109,53 +109,56 @@ def gen_mux_assignments_conn(conn: Conn, enable_sig_name: str, dst_off: str | No
     return assignments
 
 
-def gen_assignments_conn(conn: Conn) -> str:
+def gen_assignments_conn(conn: Conn, indent: int = 4) -> str:
+    pad = ' ' * indent
     src_off, dst_off = _get_dyn_offset(conn.src), _get_dyn_offset(conn.dst)
-    io_map, _ = gen_io_map(conn.src.precisions, conn.dst.precisions, True, _bit_offset(conn.src), _bit_offset(conn.dst))
-    assignments = gen_assignments(io_map, conn.src.name, conn.dst.name, conn.clocked, src_off, dst_off)
-    assignments_str = '\n        '.join(assignments)
     esig = conn.enable_if
     enable_sig_name = _single_bit(esig) if esig is not None else None
-
-    if conn.alt_src is not None:
-        alt_io_map, _ = gen_io_map(
-            conn.alt_src.precisions, conn.dst.precisions, True, _bit_offset(conn.alt_src), _bit_offset(conn.dst)
-        )
-        alt_assignments = gen_assignments(
-            alt_io_map, conn.alt_src.name, conn.dst.name, conn.clocked, _get_dyn_offset(conn.alt_src), dst_off
-        )
-        alt_assignments_str = '\n        '.join(alt_assignments)
+    if not conn.clocked and conn.alt_src is not None:
         assert enable_sig_name is not None
-        if not conn.clocked:
-            block = '\n        '.join(gen_mux_assignments_conn(conn, enable_sig_name, dst_off))
-        else:
-            block = f"""    if ({enable_sig_name}) begin: _enabled_{conn.dst.name}
-        {assignments_str}
-    end else begin: _alt_{conn.dst.name}
-        {alt_assignments_str}
-    end
-"""
-    elif enable_sig_name is not None:
-        block = f"""    if ({enable_sig_name}) begin: _enabled_{conn.dst.name}
-        {assignments_str}
-    end
-"""
-    else:
-        block = assignments_str
+        return '\n'.join(f'{pad}{line}' for line in gen_mux_assignments_conn(conn, enable_sig_name, dst_off))
 
-    if conn.clocked:
-        if conn.dst.rst_if is not None and conn.dst.rst_to is not None:
-            rst_sig_name = _single_bit(conn.dst.rst_if)
-            rst_val = _rst_bin(conn.dst.raw)
-            block = block.replace('\n', '\n    ')
-            block = (
-                f'    if ({rst_sig_name}) begin: _reset_{conn.dst.name}\n'
-                f'        {conn.dst.name} <= {rst_val};\n'
-                f'    end else begin: _not_rst_{conn.dst.name}\n{block}\n    end'
-            )
-        return block
-    else:
-        return block
+    io_map, _ = gen_io_map(conn.src.precisions, conn.dst.precisions, True, _bit_offset(conn.src), _bit_offset(conn.dst))
+    src_lines = gen_assignments(io_map, conn.src.name, conn.dst.name, conn.clocked, src_off, dst_off)
+    if enable_sig_name is None:
+        return '\n'.join(f'{pad}{line}' for line in src_lines)
+
+    inner = ' ' * (indent + 4)
+    src_str = '\n'.join(f'{inner}{line}' for line in src_lines)
+    if conn.alt_src is None:
+        return f'{pad}if ({enable_sig_name}) begin\n{src_str}\n{pad}end'
+
+    alt_io_map, _ = gen_io_map(
+        conn.alt_src.precisions, conn.dst.precisions, True, _bit_offset(conn.alt_src), _bit_offset(conn.dst)
+    )
+    alt_lines = gen_assignments(
+        alt_io_map, conn.alt_src.name, conn.dst.name, conn.clocked, _get_dyn_offset(conn.alt_src), dst_off
+    )
+    alt_str = '\n'.join(f'{inner}{line}' for line in alt_lines)
+    return f'{pad}if ({enable_sig_name}) begin\n{src_str}\n{pad}end else begin\n{alt_str}\n{pad}end'
+
+
+def _register_block(fsm: FSM) -> str:
+    conns_by_dst: dict[str, list[Conn]] = {}
+    for conn in fsm.reg_conns:
+        conns_by_dst.setdefault(conn.dst.name, []).append(conn)
+
+    sections = []
+    for sig in fsm.signals.values():
+        if not sig.reg:
+            continue
+        body = '\n'.join(
+            gen_assignments_conn(conn, 12 if sig.rst_if is not None else 8) for conn in conns_by_dst.get(sig.name, ())
+        )
+        if sig.rst_if is not None:
+            rst = f'        if ({_single_bit(sig.rst_if)}) begin\n            {sig.name} <= {_rst_bin(sig)};'
+            sections.append(f'{rst}\n        end else begin\n{body}\n        end' if body else f'{rst}\n        end')
+        elif body:
+            sections.append(body)
+
+    if not sections:
+        return ''
+    return '\n\n    always @(posedge clk) begin\n' + '\n'.join(sections) + '\n    end'
 
 
 def _padded_prec(prec: Sequence[Precision]) -> Precision:
@@ -227,15 +230,8 @@ def fsm_logic_gen(
 
     # connections
 
-    conns = [gen_assignments_conn(conn) for conn in fsm.comb_conns]
-    if fsm.reg_conns:
-        conns_reg = [gen_assignments_conn(conn) for conn in fsm.reg_conns]
-        conns_reg_str = '\n        '.join(conns_reg)
-        reg_assignment_block = f"""\n\n    always @(posedge clk) begin
-            {conns_reg_str}
-        end"""
-    else:
-        reg_assignment_block = ''
+    conns = [gen_assignments_conn(conn, 4) for conn in fsm.comb_conns]
+    reg_assignment_block = _register_block(fsm)
 
     # initial
 
@@ -243,14 +239,13 @@ def fsm_logic_gen(
     rst_values = [_rst_bin(sig) for sig in sig_need_initial]
     rst_assignments_str = '\n        '.join([f'{sig.name} = {rst_val};' for sig, rst_val in zip(sig_need_initial, rst_values)])
     if sig_need_initial:
-        initial = f"""\n\n    initial begin: _fsm_init_registers
+        initial = f"""\n\n    initial begin
         {rst_assignments_str}
     end"""
     else:
         initial = ''
 
-    module_body = '\n    '.join([signal_defs] + [''] + comb_ops + [''] + conns)
-    module_body += reg_assignment_block + initial
+    module_body = '\n'.join([signal_defs, '', *(f'    {op}' for op in comb_ops), '', *conns]) + reg_assignment_block + initial
 
     module = f'{module_header}\n\n{module_body}\n\nendmodule\n'
     if timescale:

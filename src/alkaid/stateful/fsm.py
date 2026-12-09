@@ -156,10 +156,11 @@ class Signal:
 
     @property
     def raw(self) -> 'Signal':
-        if self.view == (0, len(self._precisions)):
+        if self.view == (0, len(self._precisions)) and self._dynamic_bias is None:
             return self
         r = copy(self)
         r._view = (0, len(self._precisions))
+        r._dynamic_bias = None
         r.__dict__.pop('kif', None)
         return r
 
@@ -386,14 +387,18 @@ class FSM:
             if sig.name not in signals:
                 signals[sig.name] = sig.raw
             else:
+                cur = signals[sig.name]
+                assert (cur._precisions, cur.reg, cur.exposed, cur.rst_if, cur._rst_to) == (
+                    sig._precisions,
+                    sig.reg,
+                    sig.exposed,
+                    sig.rst_if,
+                    sig._rst_to,
+                ), f'Conflicting declarations for signal {sig.name!r}'
                 if 'r' in sig.mode:
-                    signals[sig.name].read()
+                    cur.read()
                 if 'w' in sig.mode:
-                    signals[sig.name].write()
-                if signals[sig.name].rst_if is None and sig.rst_if is not None:
-                    signals[sig.name].rst_if = sig.rst_if
-                if signals[sig.name]._rst_to is None and sig._rst_to is not None:
-                    signals[sig.name]._rst_to = sig._rst_to
+                    cur.write()
             if sig.rst_if is not None:
                 sig.rst_if.read()
                 _add_signal(sig.rst_if)
