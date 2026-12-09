@@ -130,9 +130,9 @@ class ReplayReLU(ReplayOperationBase):
         if th != 0:
             z_cond = inputs - (th + 2.0 ** (-inputs.kif[2] - 1))
         else:
-            z_cond = inputs.ravel()
+            z_cond = inputs
 
-        neg_part = (inputs[None] - th) * neg
+        neg_part = (inputs - th) * neg
         return np.where(z_cond < 0, neg_part, pos_part)  # type: ignore
 
 
