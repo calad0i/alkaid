@@ -839,3 +839,26 @@ def test_zero_bit_const_prop_orphan_and_disjoint_io(temp_directory, rtl_flavor):
     np.testing.assert_array_equal(got['y'][:, 0], data['x'] + 3.0)
     np.testing.assert_array_equal(got['lo_out'], 0.0)
     np.testing.assert_array_equal(got['z_out'], ref['z_out'])
+
+
+@pytest.mark.parametrize('ext', ('.json', '.json.gz'))
+def test_load_design_roundtrip(tmp_path, ext: str):
+    from alkaid import CombLogic, load_design
+
+    comb = _trace_comb([1, 1], [8, 8], [0, 0], lambda v: quantize(v[0] + v[1], 1, 9, 0))
+    fsm = _counter_fsm()
+    comb_path = tmp_path / f'comb{ext}'
+    fsm_path = tmp_path / f'fsm{ext}'
+    comb.save(comb_path)
+    fsm.save(fsm_path)
+
+    loaded_comb = load_design(comb_path)
+    loaded_fsm = load_design(fsm_path)
+    assert isinstance(loaded_comb, CombLogic) and loaded_comb == comb
+    assert isinstance(loaded_fsm, FSM) and loaded_fsm == fsm
+
+    if ext == '.json':
+        bad_path = tmp_path / 'bad.json'
+        bad_path.write_text(json.dumps({'meta': 'Bogus'}))
+        with pytest.raises(ValueError, match='Unknown model type'):
+            load_design(bad_path)
