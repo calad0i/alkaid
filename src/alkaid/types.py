@@ -3,7 +3,7 @@ import json
 import os
 import struct
 from collections.abc import Sequence
-from functools import cached_property, singledispatch
+from functools import cached_property, lru_cache, singledispatch
 from math import floor
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, TypeVar
@@ -34,7 +34,8 @@ class QInterval(NamedTuple):
     step: float
 
     @property
-    def kif(self):
+    @lru_cache(maxsize=65536)
+    def kif(self) -> 'Precision':
         return Precision(*minimal_kif_scalar(*self))
 
 
@@ -44,6 +45,10 @@ class Precision(NamedTuple):
     signed: bool
     integers: int
     fractional: int
+
+    @property
+    def width(self) -> int:
+        return sum(self)
 
     @property
     def qint(self) -> QInterval:
