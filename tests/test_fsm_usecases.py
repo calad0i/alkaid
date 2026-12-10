@@ -954,3 +954,56 @@ def test_sole_reset_ports_and_resumed_scheduled_run(temp_directory, rtl_flavor):
     assert dual_fsm.reset_signals == () and [s.name for s in dual_fsm.fed_signals] == ['x', 'rst0']
     with pytest.raises(AssertionError, match='Missing input port rst0'):
         FSMEmu(dual_fsm).run({'x': stim})
+
+
+def test_submodules_hierarchy_and_flatten(tmp_path):
+    from alkaid import load_design
+    from alkaid.stateful import flatten_fsm
+    from alkaid.stateful.passes import demote_output_regs, sanitize_hdl_fsm
+
+    w = ((1, 8, 0),)
+    rst = Signal('rst', True, ((0, 1, 0),), reg=False, mode='r')
+    inc = _trace_comb([1], [8], [0], lambda v: quantize(v[0] + 1, 1, 8, 0))
+    si, so = _comb_io_signals('sub0_inc', inc)
+    pi, po = _comb_io_signals('sub0_inc', inc)
+    r = Signal('r', False, w, reg=True, rst_if=rst, rst_to=(0,))
+    sub = FSM(
+        {'sub0_inc': inc},
+        (Conn(Signal('a-d', True, w, reg=False, mode='r'), si), Conn(so, r), Conn(r, Signal('a-q', True, w, reg=True, mode='w'))),
+        name='0-stage',
+    )
+    ip = FSM(
+        {},
+        (Conn(Signal('a-q', True, w, reg=False, mode='r'), Signal('b-q', True, w, reg=False, mode='w')),),
+        name='pass_ip',
+        larp=True,
+    )
+    x = Signal('x', True, w, reg=False, schedule=ModuloSchedule((0,), 1), mode='r')
+    y = Signal('y', True, w, reg=True, rst_if=rst, rst_to=(0,), schedule=ModuloSchedule((3,), 1), mode='w')
+    parent = FSM(
+        {'sub0_inc': inc},
+        (
+            Conn(x, Signal('a-d', False, w, reg=False)),
+            Conn(Signal('b-q', False, w, reg=False), pi),
+            Conn(po, Signal('sub0_r', False, w, reg=False)),
+            Conn(Signal('sub0_r', False, w, reg=False), y),
+        ),
+        name='hier_core',
+        submodules=(sub, ip),
+    )
+
+    flat = flatten_fsm(parent)
+    assert not flat.submodules and parent.reg_bits == flat.reg_bits == 27 and parent.II == 1 and parent.latency == 2
+    assert [s.name for s in parent.fed_signals] == ['x'] and [s.name for s in parent.reset_signals] == ['rst']
+    assert RTLModel(parent, tmp_path / 'rtl', ternary_fuse=False)._prj_name == 'hier_core'
+
+    stim = np.array([[2.0], [-3.0], [4.0]])
+    np.testing.assert_array_equal(parent.predict(stim)['y'].ravel(), [4.0, -1.0, 6.0])
+
+    parent.save(tmp_path / 'hier.json.gz')
+    assert load_design(tmp_path / 'hier.json.gz') == parent
+
+    with pytest.warns(UserWarning):
+        san = sanitize_hdl_fsm(demote_output_regs(parent), flavor='vhdl', top_name='top_hier')
+    assert [(s.name, s.larp) for s in san.submodules] == [('p_0_stage', False), ('pass_ip', True)]
+    np.testing.assert_array_equal(san.predict(stim)['y'].ravel(), [4.0, -1.0, 6.0])

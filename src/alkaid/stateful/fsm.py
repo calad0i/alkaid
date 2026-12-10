@@ -1,6 +1,6 @@
 import gzip
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, field
 from enum import Enum
@@ -12,7 +12,7 @@ from quantizers import fixed_quantize
 
 from ..types import CombLogic, JSONEncoder, Precision, _quantize
 from .ordering import topo_check_and_sort
-from .passes import propagate_constants
+from .passes import flatten_fsm, propagate_constants
 
 FSM_SPEC_VERSION = 5
 
@@ -346,7 +346,7 @@ def _non_reset_consumers(fsm: 'FSM') -> set[str]:
 
 
 class FSM:
-    """Finite State Machine representation with combinational logic and register connections."""
+    """Finite state machine with combinational logic blocks, connections, and optional sub-FSMs."""
 
     def __init__(
         self,
@@ -354,7 +354,15 @@ class FSM:
         conns: tuple[Conn, ...],
         orphan_signals: Sequence[Signal] = (),
         _sorted: bool = False,
+        name: str | None = None,
+        submodules: Sequence['FSM'] = (),
+        larp: bool = False,
+        _signal_order: Iterable[str] = (),
     ):
+        self.name: str | None = name
+        self.submodules: tuple[FSM, ...] = tuple(submodules)
+        self.larp: bool = bool(larp)
+        assert not self.larp or self.name is not None, 'LARP placeholder FSM requires a name'
         self.logic = logic
 
         for conn in conns:
@@ -376,6 +384,8 @@ class FSM:
         self.comb_conns = comb_conns
         if not _sorted:
             propagate_constants(self)
+        if _signal_order:
+            self._signals = {k: self._signals[k] for k in _signal_order if k in self._signals} | self._signals
         _check_single_assignment(self.reg_conns)
 
         self._has_emu = False
@@ -389,8 +399,10 @@ class FSM:
         return tuple(sig for sig in self.signals.values() if sig.exposed and sig.mode == 'r')
 
     def _sole_reset_names(self) -> set[str]:
-        rst_used = {sig.rst_if.name for sig in self.signals.values() if sig.rst_if is not None}
-        return rst_used - _non_reset_consumers(self)
+        sub_rsts = {p.name for sub in self.submodules for p in sub.reset_signals}
+        sub_other = {p.name for sub in self.submodules for p in (*sub.inp_signals, *sub.out_signals) if p.name not in sub_rsts}
+        rst_used = {sig.rst_if.name for sig in self.signals.values() if sig.rst_if is not None} | sub_rsts
+        return rst_used - _non_reset_consumers(self) - sub_other
 
     @property
     def reset_signals(self) -> tuple[Signal, ...]:
@@ -462,15 +474,44 @@ class FSM:
         driven = {c.dst.name for c in self.reg_conns}
         return {name: sig for name, sig in self.signals.items() if name in driven or sig.rst_if is not None}
 
+    @property
+    def has_clocked_regs(self) -> bool:
+        return bool(self.clocked_regs) or any(sub.has_clocked_regs for sub in self.submodules)
+
+    @property
+    def reg_bits(self) -> int:
+        return sum(sig.width for sig in self.clocked_regs.values()) + sum(sub.reg_bits for sub in self.submodules)
+
+    @property
+    def scheduled(self) -> bool:
+        return all(s.schedule is not None for s in self.fed_signals + self.out_signals)
+
+    @property
+    def II(self) -> int | None:
+        if not self.scheduled:
+            return None
+        periods = {s.schedule.period for s in self.inp_signals + self.out_signals if s.schedule is not None}
+        assert len(periods) <= 1, 'All scheduled signals must have the same period'
+        return periods.pop() if periods else None
+
+    @property
+    def latency(self) -> int | None:
+        if self.scheduled and self.out_signals:
+            return max(s.schedule.bias - s.reg for s in self.out_signals)  # type: ignore[union-attr]
+        return None
+
     def to_dict(self) -> dict:
         return {
             'meta': 'ALIRFSM',
             'spec_version': FSM_SPEC_VERSION,
             'fsm': {
+                'name': self.name,
                 'logic': dict(self.logic),
                 'conns': self.comb_conns + self.reg_conns,
                 'signal_order': list(self.signals),
                 'orphan_signals': self.orphan_signals,
+                'submodules': [sub.to_dict()['fsm'] for sub in self.submodules],
+                'larp': self.larp,
             },
         }
 
@@ -478,15 +519,23 @@ class FSM:
     def from_dict(cls, d: dict, raw: bool = False) -> 'FSM':
         if not raw:
             assert d['meta'] == 'ALIRFSM', 'Not an ALIR FSM'
-            assert d['spec_version'] in (4, FSM_SPEC_VERSION), f'Unsupported FSM spec version {d["spec_version"]}'
+            assert d['spec_version'] in (4, 5, FSM_SPEC_VERSION), f'Unsupported FSM spec version {d["spec_version"]}'
             d = d['fsm']
 
         logic = {name: CombLogic.from_dict(cl, raw=True) for name, cl in d['logic'].items()}
         conns = tuple(Conn.from_dict(c) for c in d['conns'])
         orphan_signals = tuple(Signal.from_list(s) for s in d.get('orphan_signals', ()))
-        fsm = cls(logic, conns, orphan_signals=orphan_signals, _sorted=True)
-        fsm._signals = {name: fsm._signals[name] for name in d['signal_order'] if name in fsm._signals}
-        return fsm
+        submodules = tuple(cls.from_dict(sub, raw=True) for sub in d.get('submodules', ()))
+        return cls(
+            logic,
+            conns,
+            orphan_signals,
+            _sorted=True,
+            name=d.get('name'),
+            submodules=submodules,
+            larp=bool(d.get('larp', False)),
+            _signal_order=d['signal_order'],
+        )
 
     def save(self, path: str | Path, compresslevel: int = 6):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -536,16 +585,19 @@ class FSM:
         if not isinstance(other, FSM):
             return False
         return (
-            self.logic == other.logic
+            self.name == other.name
+            and self.logic == other.logic
             and self.comb_conns == other.comb_conns
             and self.reg_conns == other.reg_conns
             and self.orphan_signals == other.orphan_signals
+            and self.submodules == other.submodules
+            and self.larp == other.larp
         )
 
 
 class FSMEmu:
     def __init__(self, fsm: FSM):
-        self.fsm = fsm
+        self.fsm = flatten_fsm(fsm)
         self._t = 0
         self._init_buffers()
 
@@ -682,7 +734,7 @@ class FSMEmu:
         for port in fed:
             assert port.name in data, f'Missing input port {port.name} in data'
 
-        all_scheduled = all(port.schedule is not None for port in fed + self.fsm.out_signals)
+        all_scheduled = self.fsm.scheduled
         scheduled = scheduled if scheduled is not None else all_scheduled
         if scheduled:
             assert all_scheduled, 'Scheduled run requires all input and output signals to have schedules'

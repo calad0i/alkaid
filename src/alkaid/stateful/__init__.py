@@ -1,5 +1,6 @@
 from .fsm import FSM, Conn, Dir, ModuloSchedule, Signal
 from .ordering import topo_check_and_sort
+from .passes import flatten_fsm
 
 __all__ = [
     'FSM',
@@ -7,5 +8,6 @@ __all__ = [
     'Dir',
     'ModuloSchedule',
     'Signal',
+    'flatten_fsm',
     'topo_check_and_sort',
 ]

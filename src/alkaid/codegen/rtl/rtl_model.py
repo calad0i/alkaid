@@ -68,9 +68,12 @@ def _ptr(arr: np.ndarray, pointer_t):
 
 def _validate_period0_comb_only(fsm: FSM):
     has_period0_schedule = any(sig.schedule is not None and sig.schedule.period == 0 for sig in fsm.inp_signals + fsm.out_signals)
-    has_register = bool(fsm.clocked_regs)
-    if has_period0_schedule and has_register:
+    if has_period0_schedule and fsm.has_clocked_regs:
         raise ValueError('period-0 schedules are only valid for combinational FSMs with no registers')
+
+
+def _all_combs(fsm: FSM) -> list[CombLogic]:
+    return [*fsm.logic.values(), *(c for sub in fsm.submodules for c in _all_combs(sub))]
 
 
 def _write_ooc_scripts(
@@ -273,8 +276,9 @@ class RTLModel:
         assert self._flavor in ('vhdl', 'verilog'), f'Unsupported flavor {flavor}, only vhdl and verilog are supported.'
 
         self._path = Path(path).resolve()
+        raw_name = prj_name or (logic.name if isinstance(logic, FSM) and logic.name else canon_name(self._path.stem))
         self._prj_name = sanitize_hdl_ident(
-            prj_name or canon_name(self._path.stem),
+            raw_name,
             flavor=self._flavor,
             reserved=hdl_unit_reserved(self._flavor),
         )
@@ -320,15 +324,19 @@ class RTLModel:
 
     @property
     def reg_bits(self) -> int:
-        return sum(sig.width for sig in self.fsm.clocked_regs.values())
+        return self.fsm.reg_bits
 
     @property
-    def latency(self) -> float | None:
-        out_sigs = [sig for sig in self.fsm.out_signals]
-        if all(sig.schedule is not None for sig in out_sigs):
-            latency = max(sig.schedule.bias - sig.reg for sig in out_sigs)  # type: ignore
-            return latency
-        return None
+    def scheduled(self) -> bool:
+        return self.fsm.scheduled
+
+    @property
+    def latency(self) -> int | None:
+        return self.fsm.latency
+
+    @property
+    def II(self) -> int | None:
+        return self.fsm.II
 
     def write(
         self,
@@ -370,7 +378,7 @@ class RTLModel:
             shutil.copy(path, self._path / 'src/static')
 
         _write_ooc_scripts(self.__src_root, self._path, self._prj_name, flavor, self._part_name)
-        registered = bool(self.fsm.clocked_regs)
+        registered = self.fsm.has_clocked_regs
         if registered:
             _write_constraints(
                 self.__src_root,
@@ -414,7 +422,7 @@ class RTLModel:
                     'reg_bits': self.reg_bits,
                     'latency': self.latency,
                     'clock_period': self._clock_period,
-                    'max_comb_delay': max((comb.latency[1] for comb in self.fsm.logic.values()), default=0.0),
+                    'max_comb_delay': max((comb.latency[1] for comb in _all_combs(self.fsm)), default=0.0),
                     'clock_uncertainty': self._clock_uncertainty,
                     'io_delay_min': self._io_delay_minmax[0],
                     'io_delay_max': self._io_delay_minmax[1],
@@ -624,7 +632,7 @@ class RTLModel:
         for port in fed:
             assert port.name in raw_data, f'Missing input port {port.name} in data'
 
-        is_scheduled = all(port.schedule is not None for port in fed + self.fsm.out_signals)
+        is_scheduled = self.fsm.scheduled
         if scheduled is None:
             scheduled = is_scheduled
         if not is_scheduled and scheduled:
@@ -700,9 +708,10 @@ class RTLModel:
     def __repr__(self):
 
         n_regs = self.reg_bits
-        sum_cost = sum(comb.cost for comb in self.fsm.logic.values())
-        max_comb_delay = max((comb.latency[1] for comb in self.fsm.logic.values()), default=0.0)
-        n_comb_block = len(self.fsm.logic)
+        combs = _all_combs(self.fsm)
+        sum_cost = sum(comb.cost for comb in combs)
+        max_comb_delay = max((comb.latency[1] for comb in combs), default=0.0)
+        n_comb_block = len(combs)
         INP = '\n     '.join(f'{sig.name}[{sig.size}] ({sig.width} bits)' for sig in self.fsm.inp_signals)
         OUT = '\n     '.join(f'{sig.name}[{sig.size}] ({sig.width} bits)' for sig in self.fsm.out_signals)
         spec = f"""Top Module: {self._prj_name}

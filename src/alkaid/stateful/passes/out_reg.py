@@ -9,9 +9,14 @@ if TYPE_CHECKING:
 
 def demote_output_regs(fsm: FSM) -> FSM:
     """Replace registered output ports with internal registers driving output wires."""
+    subs = tuple(demote_output_regs(sub) for sub in fsm.submodules)
     out_regs = [s for s in fsm.out_signals if s.reg]
     if not out_regs:
-        return fsm
+        if all(ns is os for ns, os in zip(subs, fsm.submodules)):
+            return fsm
+        out = copy(fsm)
+        out.submodules = subs
+        return out
     from ..fsm import FSM, Conn, Signal
 
     taken = {s.lower() for s in fsm.signals}
@@ -42,4 +47,13 @@ def demote_output_regs(fsm: FSM) -> FSM:
         )
         for c in fsm.comb_conns + fsm.reg_conns
     ] + [Conn(_remap(s), Signal(s.name, True, s._precisions, reg=False, schedule=s.schedule, mode='w')) for s in out_regs]
-    return FSM(dict(fsm.logic), tuple(conns), tuple(_remap(s) for s in fsm.orphan_signals), _sorted=True)
+    return FSM(
+        dict(fsm.logic),
+        tuple(conns),
+        tuple(_remap(s) for s in fsm.orphan_signals),
+        _sorted=True,
+        name=fsm.name,
+        submodules=subs,
+        larp=fsm.larp,
+        _signal_order=fsm._signals,
+    )
