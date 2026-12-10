@@ -902,3 +902,55 @@ def test_load_design_roundtrip(tmp_path, ext: str):
         bad_path.write_text(json.dumps({'meta': 'Bogus'}))
         with pytest.raises(ValueError, match='Unknown model type'):
             load_design(bad_path)
+
+
+def test_sole_reset_ports_and_resumed_scheduled_run(temp_directory, rtl_flavor):
+    word = ((1, 8, 0),)
+    s_in, s_out = ModuloSchedule((0, 1), 2), ModuloSchedule((3, 4), 2)
+    rst0 = Signal('rst0', True, ((0, 1, 0),), reg=False, mode='r')
+    x = Signal('x', True, word, reg=False, schedule=s_in, mode='r')
+    rst1 = Signal('rst1', True, ((0, 1, 0),), reg=False, mode='r')
+    r0 = Signal('r0', False, word, reg=True, rst_if=rst0, rst_to=(0,), mode='rw')
+    y0 = Signal('y0', True, word, reg=True, rst_if=rst0, rst_to=(0,), schedule=s_out, mode='w')
+    y1 = Signal('y1', True, word, reg=True, rst_if=rst1, rst_to=(0,), schedule=s_out, mode='w')
+    fsm = FSM({}, (Conn(r0, y0), Conn(x, r0), Conn(r0, y1)))
+    assert [s.name for s in fsm.inp_signals] == ['rst0', 'x', 'rst1']
+    assert [s.name for s in fsm.fed_signals] == ['x'] and [s.name for s in fsm.reset_signals] == ['rst0', 'rst1']
+
+    stim = np.array([[10.0], [-20.0], [30.0], [40.0]])
+    emu = FSMEmu(fsm)
+    rtl = RTLModel(fsm, Path(temp_directory) / rtl_flavor / 'sched_rst_resumed', prj_name='sched_rst_top', flavor=rtl_flavor)
+    rtl.compile(openmp=True, nproc=1)
+    np.testing.assert_array_equal(rtl.run(stim, steps=8, extra_steps=2, n_threads=2)['y0'], stim)
+
+    for runner in (emu, rtl):
+        pred = runner.predict(stim) if runner is emu else runner.predict(stim, n_threads=1, always_return_dict=True)
+        assert isinstance(pred, dict)
+        np.testing.assert_array_equal(pred['y0'], stim)
+        np.testing.assert_array_equal(pred['y1'], stim)
+
+        runner.soft_reset()
+        c1, c2 = runner.run(stim[:1])['y0'], runner.run(stim[1:])['y0']
+        c3 = runner.run(np.empty((0, 1)), steps=0, extra_steps=3)['y0']
+        assert len(c1) == 0 and len(c2) == 2 and len(c3) == 2
+        np.testing.assert_array_equal(np.concatenate([c1, c2, c3]), stim)
+
+        # Partial & full reset inputs; omitted rst1 holds 1 until soft_reset() clears it to 0.
+        runner.soft_reset()
+        part = runner.run({'x': stim[:2], 'rst1': np.ones((2, 1))}, scheduled=False)
+        held = runner.run({'x': stim[2:3]}, scheduled=False)
+        np.testing.assert_array_equal(part['y0'], [[0.0], [0.0]])
+        np.testing.assert_array_equal(held['y0'], [[10.0]])
+        np.testing.assert_array_equal(held['y1'], [[0.0]])
+        runner.soft_reset()
+        np.testing.assert_array_equal(runner.run([stim[:2], np.ones((2, 1))], scheduled=False)['y0'], [[0.0], [0.0]])
+        runner.soft_reset()
+        both = runner.run([np.zeros((3, 1)), stim[:3], np.ones((3, 1))], scheduled=False)
+        np.testing.assert_array_equal(both['y0'], [[0.0], [0.0], [10.0]])
+        np.testing.assert_array_equal(both['y1'], [[0.0], [0.0], [0.0]])
+
+    # Dual-use reset port (also read by a Conn) stays mandatory in fed_signals.
+    dual_fsm = FSM({}, (Conn(x, r0), Conn(r0, y0), Conn(rst0, Signal('e', True, ((0, 1, 0),), reg=False, mode='w'))))
+    assert dual_fsm.reset_signals == () and [s.name for s in dual_fsm.fed_signals] == ['x', 'rst0']
+    with pytest.raises(AssertionError, match='Missing input port rst0'):
+        FSMEmu(dual_fsm).run({'x': stim})

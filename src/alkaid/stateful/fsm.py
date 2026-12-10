@@ -25,6 +25,12 @@ class Dir(Enum):
 
 @dataclass
 class ModuloSchedule:
+    """Periodic validity schedule for an FSM port.
+
+    Each schedule period denotes an independent frame evaluation,
+    cross-frame state dependencies must not exist.
+    """
+
     toggle: tuple[int, ...]
     period: int
     bias: int = field(init=False)
@@ -325,6 +331,20 @@ def _init_buf(sig: Signal) -> np.ndarray:
     return buf
 
 
+def _non_reset_consumers(fsm: 'FSM') -> set[str]:
+    used: set[str] = set()
+    for conn in fsm.comb_conns + fsm.reg_conns:
+        for side in (conn.src, conn.dst, conn.enable_if, conn.alt_src):
+            if side is not None:
+                used.add(side.name)
+    for sig in fsm.signals.values():
+        if sig._dynamic_bias is not None:
+            used.add(sig._dynamic_bias[0].name)
+        if sig.rst_if is not None and sig.rst_if.raw.width != 1:
+            used.add(sig.rst_if.name)
+    return used
+
+
 class FSM:
     """Finite State Machine representation with combinational logic and register connections."""
 
@@ -367,6 +387,20 @@ class FSM:
     @property
     def inp_signals(self) -> tuple[Signal, ...]:
         return tuple(sig for sig in self.signals.values() if sig.exposed and sig.mode == 'r')
+
+    def _sole_reset_names(self) -> set[str]:
+        rst_used = {sig.rst_if.name for sig in self.signals.values() if sig.rst_if is not None}
+        return rst_used - _non_reset_consumers(self)
+
+    @property
+    def reset_signals(self) -> tuple[Signal, ...]:
+        sole_rsts = self._sole_reset_names()
+        return tuple(sig for sig in self.inp_signals if sig.name in sole_rsts)
+
+    @property
+    def fed_signals(self) -> tuple[Signal, ...]:
+        sole_rsts = self._sole_reset_names()
+        return tuple(sig for sig in self.inp_signals if sig.name not in sole_rsts)
 
     @property
     def out_signals(self) -> tuple[Signal, ...]:
@@ -494,6 +528,7 @@ class FSM:
     def predict(
         self, data: Mapping[str, np.ndarray] | Sequence[np.ndarray] | Sequence[Mapping[str, np.ndarray]] | np.ndarray
     ) -> dict[str, np.ndarray]:
+        """Evaluate scheduled frames. Each period denotes an independent frame without cross-frame state dependencies."""
         self._init_emu()
         return self._emu.predict(data)
 
@@ -595,6 +630,8 @@ class FSMEmu:
         self._t += 1
 
     def soft_reset(self):
+        for sig in self.fsm.reset_signals:
+            self.buffers[sig.name][:] = 0
         for sig in self.fsm.signals.values():
             if sig.rst_if is not None and sig.rst_if.exposed:
                 self.buffers[sig.name][:] = sig.rst_to
@@ -605,9 +642,11 @@ class FSMEmu:
         self, data: Mapping[str, np.ndarray] | Sequence[np.ndarray] | Sequence[Mapping[str, np.ndarray]] | np.ndarray
     ) -> dict[str, np.ndarray]:
         datamap: dict[str, np.ndarray]
+        fed = self.fsm.fed_signals
         if isinstance(data, np.ndarray):
-            assert len(self.fsm.inp_signals) == 1, 'Data array provided for multiple input signals'
-            datamap = {self.fsm.inp_signals[0].name: data}
+            ports = fed or self.fsm.inp_signals
+            assert len(ports) == 1, 'Data array provided for multiple input signals'
+            datamap = {ports[0].name: data}
         elif isinstance(data, Sequence) and not isinstance(data, Mapping):
             assert len(data) > 0, 'Data sequence cannot be empty'
             _data = data[0]
@@ -615,8 +654,13 @@ class FSMEmu:
                 datamap = {k: np.concatenate([d[k] for d in data]) for k in _data.keys()}
             else:
                 assert isinstance(_data, np.ndarray)
-                assert len(data) == len(self.fsm.inp_signals)
-                datamap = {port.name: data[i] for i, port in enumerate(self.fsm.inp_signals)}  # type: ignore
+                assert len(fed) <= len(data) <= len(self.fsm.inp_signals)
+                ports = (
+                    self.fsm.inp_signals
+                    if len(data) == len(self.fsm.inp_signals)
+                    else (fed + self.fsm.reset_signals)[: len(data)]
+                )
+                datamap = {port.name: data[i] for i, port in enumerate(ports)}  # type: ignore
         else:
             assert isinstance(data, Mapping)
             datamap = {k: np.asarray(v) for k, v in data.items()}
@@ -633,20 +677,30 @@ class FSMEmu:
 
         t0 = self._t
         data = self.canonicalize_inp_data(data)
+        fed = self.fsm.fed_signals
 
-        for port in self.fsm.inp_signals:
+        for port in fed:
             assert port.name in data, f'Missing input port {port.name} in data'
 
-        all_scheduled = all(port.schedule is not None for port in self.fsm.inp_signals + self.fsm.out_signals)
+        all_scheduled = all(port.schedule is not None for port in fed + self.fsm.out_signals)
         scheduled = scheduled if scheduled is not None else all_scheduled
         if scheduled:
             assert all_scheduled, 'Scheduled run requires all input and output signals to have schedules'
 
-        if not steps:
+        if steps is None:
+            ports = tuple(p for p in self.fsm.inp_signals if p.name in data and (not scheduled or p.schedule is not None))
             if scheduled:
-                steps = min(port.schedule.dense_idx_to_t(len(data[port.name]) - 1) for port in self.fsm.inp_signals) + 1  # type: ignore
+                steps = min(
+                    (
+                        p.schedule.dense_idx_to_t(p.schedule.t_to_dense_idx(t0 - 1) + n) + 1 - t0  # type: ignore[union-attr]
+                        if (n := len(data[p.name]))
+                        else 0
+                        for p in ports
+                    ),
+                    default=0,
+                )
             else:
-                steps = min(len(data[port.name]) for port in self.fsm.inp_signals)
+                steps = min((len(data[p.name]) for p in ports), default=0)
 
         results = dict[str, np.ndarray]()
         for port in self.fsm.out_signals:
@@ -661,10 +715,12 @@ class FSMEmu:
 
         for _ in range(steps + extra_steps):
             for port in self.fsm.inp_signals:
+                if port.name not in data:
+                    continue
                 if scheduled:
-                    if not port.schedule.check(self._t):  # type: ignore
+                    if port.schedule is None or not port.schedule.check(self._t):
                         continue
-                    idx = port.schedule.n_valid_samples_between(t0, self._t + 1) - 1  # type: ignore
+                    idx = port.schedule.n_valid_samples_between(t0, self._t + 1) - 1
                 else:
                     idx = self._t - t0
                 if idx < len(data[port.name]):
@@ -696,11 +752,12 @@ class FSMEmu:
         self,
         data: Mapping[str, np.ndarray] | Sequence[np.ndarray] | Sequence[Mapping[str, np.ndarray]] | np.ndarray,
     ) -> dict[str, np.ndarray]:
+        """Evaluate scheduled frames. Each period denotes an independent frame without cross-frame state dependencies."""
         _period = set()
-        for port in self.fsm.inp_signals + self.fsm.out_signals:
+        for port in self.fsm.fed_signals + self.fsm.out_signals:
             assert port.schedule is not None, f'Port {port.name} does not have a schedule'
             _period.add(port.schedule.period)
         assert len(_period) == 1, 'All signals must have the same schedule period'
-        extra_steps = max(*(port.schedule.bias for port in self.fsm.out_signals), 0)  # type: ignore
+        extra_steps = max((port.schedule.bias for port in self.fsm.out_signals), default=0)  # type: ignore[union-attr]
         self.soft_reset()
         return self.run(data, extra_steps=extra_steps, scheduled=True, output_only=True)

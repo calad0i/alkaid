@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 #include <vector>
 
@@ -65,13 +66,17 @@ inline size_t fsm_valid_count(const fsm_schedule_config_t &schedule, size_t n_pe
     return per_period * n_period;
 }
 
+// Each schedule period denotes an independent frame evaluation; cross-frame state
+// dependencies are not assumed, which permits frame-parallel execution across periods.
 template <typename config_t> inline size_t get_period() {
-    static_assert(
-        config_t::n_inputs + config_t::n_outputs > 0,
-        "At least one signal is required to determine the period."
-    );
-    auto schedule = config_t::signal_schedules[0];
-    return schedule.period;
+    constexpr size_t total = config_t::n_inputs + config_t::n_outputs;
+    static_assert(total > 0, "At least one signal is required to determine the period.");
+    for (size_t i = 0; i < total; ++i) {
+        if (config_t::signal_schedules[i].enabled) {
+            return config_t::signal_schedules[i].period;
+        }
+    }
+    throw std::runtime_error("No signal has enabled schedule. How did you get here?");
 }
 
 // inline size_t get_period(const
@@ -130,6 +135,9 @@ template <typename config_t> class FSMWrapper {
         dut_ = std::make_unique<dut_t>();
         if constexpr (has_clk) {
             dut_->clk = false;
+        }
+        if constexpr (config_t::n_reset_signals > 0) {
+            config_drive_reset<config_t>(dut_.get(), 0);
         }
         dut_->eval();
     }
@@ -199,7 +207,9 @@ template <typename config_t> class FSMWrapper {
 
         if (_period_start > 0) {
             for (size_t i = 0; i < config_t::n_inputs; ++i) {
-                input_counts[i] = fsm_valid_count(config_t::signal_schedules[i], _period_start);
+                if (input_data[i]) {
+                    input_counts[i] = fsm_valid_count(config_t::signal_schedules[i], _period_start);
+                }
             }
             for (size_t j = 0; j < config_t::n_outputs; ++j) {
                 output_counts[j] =
@@ -209,7 +219,7 @@ template <typename config_t> class FSMWrapper {
 
         for (size_t step = 0; step < steps; ++step) {
             for (size_t i = 0; i < config_t::n_inputs; ++i) {
-                if (scheduled && !fsm_schedule_check(config_t::signal_schedules[i], t_)) {
+                if (!input_data[i] || (scheduled && !fsm_schedule_check(config_t::signal_schedules[i], t_))) {
                     continue;
                 }
                 const size_t sample_idx = input_counts[i]++;

@@ -581,9 +581,11 @@ class RTLModel:
         self, data: Mapping[str, np.ndarray] | Sequence[np.ndarray] | Sequence[Mapping[str, np.ndarray]] | np.ndarray
     ) -> dict[str, np.ndarray]:
         datamap: dict[str, np.ndarray]
+        fed = self.fsm.fed_signals
         if isinstance(data, np.ndarray):
-            assert len(self.fsm.inp_signals) == 1, 'Data array provided for multiple input signals'
-            datamap = {self.fsm.inp_signals[0].name: data}
+            ports = fed or self.fsm.inp_signals
+            assert len(ports) == 1, 'Data array provided for multiple input signals'
+            datamap = {ports[0].name: data}
         elif isinstance(data, Sequence) and not isinstance(data, Mapping):
             assert len(data) > 0, 'Data sequence cannot be empty'
             _data = data[0]
@@ -591,8 +593,13 @@ class RTLModel:
                 datamap = {k: np.concatenate([d[k] for d in data]) for k in _data.keys()}
             else:
                 assert isinstance(_data, np.ndarray)
-                assert len(data) == len(self.fsm.inp_signals)
-                datamap = {port.name: data[i] for i, port in enumerate(self.fsm.inp_signals)}  # type: ignore[index]
+                assert len(fed) <= len(data) <= len(self.fsm.inp_signals)
+                ports = (
+                    self.fsm.inp_signals
+                    if len(data) == len(self.fsm.inp_signals)
+                    else (fed + self.fsm.reset_signals)[: len(data)]
+                )
+                datamap = {port.name: data[i] for i, port in enumerate(ports)}  # type: ignore[index]
         else:
             assert isinstance(data, Mapping)
             datamap = {k: np.asarray(v) for k, v in data.items()}
@@ -611,35 +618,48 @@ class RTLModel:
         assert output_only, 'Internal tracing is not supported; expose debug signals as output ports'
 
         t0 = self.t
-        data = self.canonicalize_inp_data(data)
+        fed = self.fsm.fed_signals
+        raw_data = self.canonicalize_inp_data(data)
 
-        for port in self.fsm.inp_signals:
-            assert port.name in data, f'Missing input port {port.name} in data'
+        for port in fed:
+            assert port.name in raw_data, f'Missing input port {port.name} in data'
 
-        is_scheduled = True
-        for port in self.fsm.inp_signals + self.fsm.out_signals:
-            is_scheduled &= port.schedule is not None
+        is_scheduled = all(port.schedule is not None for port in fed + self.fsm.out_signals)
         if scheduled is None:
             scheduled = is_scheduled
         if not is_scheduled and scheduled:
             raise ValueError('Cannot run in scheduled mode when not all signals have schedules')
 
-        data = {port.name: _as_port_matrix(port, data[port.name]) for port in self.fsm.inp_signals}
+        if scheduled:
+            present_ports = tuple(p for p in self.fsm.inp_signals if p.name in raw_data and p.schedule is not None)
+        else:
+            present_ports = tuple(p for p in self.fsm.inp_signals if p.name in raw_data)
+        formatted = {
+            port.name: _as_port_matrix(port, raw_data[port.name]) for port in self.fsm.inp_signals if port.name in raw_data
+        }
 
         if steps is None:
-            if scheduled:
-                steps = min(port.schedule.dense_idx_to_t(len(data[port.name]) - 1) for port in self.fsm.inp_signals) + 1  # type: ignore[union-attr]
+            if not present_ports:
+                steps = 0
+            elif scheduled:
+                steps = min(
+                    port.schedule.dense_idx_to_t(port.schedule.t_to_dense_idx(t0 - 1) + n) + 1 - t0  # type: ignore[union-attr]
+                    if (n := len(formatted[port.name]))
+                    else 0
+                    for port in present_ports
+                )
             else:
-                steps = min(len(data[port.name]) for port in self.fsm.inp_signals)
+                steps = min(len(formatted[port.name]) for port in present_ports)
 
         total_steps = steps + extra_steps
 
         input_data = (P_F64 * len(self.fsm.inp_signals))()
         input_n_samples = (ctypes.c_size_t * len(self.fsm.inp_signals))()
         for i, port in enumerate(self.fsm.inp_signals):
-            samples = data[port.name]
-            input_data[i] = _ptr(samples, P_F64)
-            input_n_samples[i] = samples.shape[0]
+            if port.name in formatted:
+                samples = formatted[port.name]
+                input_data[i] = _ptr(samples, P_F64)
+                input_n_samples[i] = samples.shape[0]
 
         results = dict[str, NDArray[np.float64]]()
         output_data = (P_F64 * len(self.fsm.out_signals))()
@@ -664,12 +684,13 @@ class RTLModel:
         n_threads: int = 0,
         always_return_dict: bool = False,
     ) -> dict[str, np.ndarray] | np.ndarray:
+        """Evaluate scheduled frames. Each period denotes an independent frame without cross-frame state dependencies."""
         _period = set()
-        for port in self.fsm.inp_signals + self.fsm.out_signals:
+        for port in self.fsm.fed_signals + self.fsm.out_signals:
             assert port.schedule is not None, f'Port {port.name} does not have a schedule'
             _period.add(port.schedule.period)
         assert len(_period) == 1, 'All signals must have the same schedule period'
-        extra_steps: int = max(*(port.schedule.bias for port in self.fsm.out_signals), 0)  # type: ignore
+        extra_steps: int = max((port.schedule.bias for port in self.fsm.out_signals), default=0)  # type: ignore
         self.soft_reset()
         ret = self.run(data, extra_steps=extra_steps, scheduled=True, output_only=True, n_threads=n_threads)
         if not always_return_dict and len(ret) == 1:
