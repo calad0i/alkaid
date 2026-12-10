@@ -50,12 +50,22 @@ def topo_check_and_sort(conns: Sequence[Conn]) -> list[Conn]:
             d = dep[key] = {'w': [], 'r': [], 'node': node_level}
         return d
 
+    def _spans(sig: Signal) -> list[tuple[int, int]]:
+        lo, hi = sig.view
+        if sig._dynamic_bias is None or hi == lo:
+            return [(lo, hi)]
+        idx, mult = sig._dynamic_bias
+        top = min((len(sig._precisions) - hi) // mult, (1 << idx.precisions[0].width) - 1)
+        if mult <= hi - lo:
+            return [(lo, hi + top * mult)]
+        return [(lo + k * mult, hi + k * mult) for k in range(top + 1)]
+
     for i, conn in enumerate(conns):
         # Signal views are absolute element intervals.
-        ws, we = conn.dst.view
-        writes_by_signal.setdefault(conn.dst.name, []).append((ws, we, i))
         dkey, dnode = _node(conn.dst.name)
-        _slot(dkey, dnode)['w'].append((ws, we, i))
+        dst_spans = [(ws, we, i) for ws, we in _spans(conn.dst)]
+        writes_by_signal.setdefault(conn.dst.name, []).extend(dst_spans)
+        _slot(dkey, dnode)['w'].extend(dst_spans)
 
         src_reads: list[Signal] = [conn.src]
         if conn.alt_src is not None:
@@ -66,10 +76,9 @@ def topo_check_and_sort(conns: Sequence[Conn]) -> list[Conn]:
             if sig is not None and sig._dynamic_bias is not None:
                 src_reads.append(sig._dynamic_bias[0])
         for sig in src_reads:
-            rs, re = sig.view
             rkey, rnode = _node(sig.name)
-            offsets = range(0, len(sig._precisions) - re + 1, sig._dynamic_bias[1]) if sig._dynamic_bias and not sig.reg else (0,)
-            _slot(rkey, rnode)['r'].extend((rs + offset, re + offset, i) for offset in offsets)
+            spans = (sig.view,) if sig.reg else _spans(sig)
+            _slot(rkey, rnode)['r'].extend((rs, re, i) for rs, re in spans)
 
     # --- no double assignment: write intervals on a signal must be disjoint ---
     for name, ws in writes_by_signal.items():

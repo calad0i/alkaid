@@ -398,6 +398,46 @@ def test_fsm_wire_topoordering(temp_directory, rtl_flavor):
         FSM({}, (Conn(din[0:1], r0), Conn(din[1:2], r1)))
 
 
+@pytest.mark.parametrize('reader_first', (False, True))
+def test_fsm_wire_dynamic_span_bounds(reader_first: bool):
+    lane = ((0, 4, 0),)
+    x = Signal('x', True, lane, reg=False, mode='r')
+    idx = Signal('i', True, ((0, 1, 0),), reg=False, mode='r')
+    w_dyn = Signal('w', False, lane * 2, reg=False, view=(0, 1), _dynamic_bias=(idx, 1))
+    w_hi = Signal('w', False, lane * 2, reg=False, view=(1, 2))
+    y = Signal('y', True, lane, reg=False, mode='w')
+    conns = (Conn(w_hi, y), Conn(x, w_dyn)) if reader_first else (Conn(x, w_dyn), Conn(w_hi, y))
+    stim = {'x': np.array([[5.0], [9.0]]), 'i': np.ones((2, 1))}
+    np.testing.assert_array_equal(FSM({}, conns).run(stim, scheduled=False)['y'].ravel(), [5.0, 9.0])
+
+    # 1-bit index on 4-lane wire: [0:1]+i reaches [0:2], disjoint from [2:3]+i reaching [2:4].
+    v_lo_w = Signal('v', False, lane * 4, reg=False, view=(0, 1), _dynamic_bias=(idx, 1))
+    v_lo_r = Signal('v', False, lane * 4, reg=False, view=(0, 1), _dynamic_bias=(idx, 1))
+    v_hi_w = Signal('v', False, lane * 4, reg=False, view=(2, 3), _dynamic_bias=(idx, 1))
+    v_top = Signal('v', False, lane * 4, reg=False, view=(3, 4))
+    disjoint = (
+        (Conn(v_top, y), Conn(v_lo_r, v_hi_w), Conn(x, v_lo_w))
+        if reader_first
+        else (Conn(x, v_lo_w), Conn(v_lo_r, v_hi_w), Conn(v_top, y))
+    )
+    np.testing.assert_array_equal(FSM({}, disjoint).run(stim, scheduled=False)['y'].ravel(), [5.0, 9.0])
+
+    # Stride-2 (mult > hi - lo) non-coalesced spans: even lanes {0, 2} and odd lanes {1, 3} are disjoint.
+    s_even = Signal('s', False, lane * 4, reg=False, view=(0, 1), _dynamic_bias=(idx, 2))
+    s_odd = Signal('s', False, lane * 4, reg=False, view=(1, 2), _dynamic_bias=(idx, 2))
+    even_odd = (
+        (Conn(s_odd, y), Conn(s_even, s_odd), Conn(x, s_even))
+        if reader_first
+        else (Conn(x, s_even), Conn(s_even, s_odd), Conn(s_odd, y))
+    )
+    np.testing.assert_array_equal(FSM({}, even_odd).run(stim, scheduled=False)['y'].ravel(), [5.0, 9.0])
+
+    with pytest.raises(ValueError, match=r'^Combinational self-loop on w \(conn #0\)$'):
+        FSM({}, (Conn(w_hi, w_dyn),))
+    with pytest.raises(ValueError, match=r'^Double assignment on w\[1:2\] by conns #0 and #1$'):
+        FSM({}, (Conn(x, w_dyn), Conn(x, w_hi)))
+
+
 def test_counter(temp_directory, rtl_flavor):
     fsm = _counter_fsm()
     # Count up past the 4-bit wrap, hold while disabled, then synchronous reset (active-high).
