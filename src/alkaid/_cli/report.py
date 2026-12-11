@@ -201,7 +201,7 @@ def parse_vitis_latency(csynth_xml_content: str) -> int:
     return latencies[0]
 
 
-def _load_project(path: str | Path) -> dict[str, Any]:
+def _load_project(path: str | Path, latency_within_module: bool = True) -> dict[str, Any]:
     """
     Load project summary from the given path.
     """
@@ -228,6 +228,8 @@ def _load_project(path: str | Path) -> dict[str, Any]:
             d['latency'] = latency
     if 'latency_cycles' in d:
         d['latency'] = d['latency_cycles']
+    if latency_within_module and d.get('output_registered') and d.get('latency') is not None:
+        d['latency'] -= 1
 
     # Vivado reports
     util = parse_if_exists(rpt_path / f'{top_name}_post_route_util.rpt', parse_utilization_vivado)
@@ -264,9 +266,9 @@ def _load_project(path: str | Path) -> dict[str, Any]:
     return d
 
 
-def load_project(path: str | Path) -> dict[str, Any] | None:
+def load_project(path: str | Path, latency_within_module: bool = True) -> dict[str, Any] | None:
     try:
-        return _load_project(path)
+        return _load_project(path, latency_within_module=latency_within_module)
     except Exception as e:
         print(e)
         return None
@@ -379,7 +381,7 @@ def stdout_print(
 
 
 def report_main(args):
-    _vals = [load_project(Path(p)) for p in args.paths]
+    _vals = [load_project(Path(p), latency_within_module=args.latency_within_module) for p in args.paths]
     vals = [v for v in _vals if v is not None]
     for path, val in zip(args.paths, _vals):
         if val is None:
@@ -478,6 +480,12 @@ def _add_report_args(parser: argparse.ArgumentParser):
         nargs='+',
         default=None,
         help='Specify columns to exclude from the report. Only applicable for stdout output. Ignored if --full is set.',
+    )
+    parser.add_argument(
+        '--latency-within-module',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Subtract 1 cycle for latency and latency(ns) when output_registered is set in metadata to account for only the delay of the module itself (default: True).',
     )
 
 

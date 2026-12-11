@@ -76,6 +76,30 @@ def _all_combs(fsm: FSM) -> list[CombLogic]:
     return [*fsm.logic.values(), *(c for sub in fsm.submodules for c in _all_combs(sub))]
 
 
+def _is_output_registered(fsm: FSM) -> bool:
+    live = [s for s in fsm.out_signals if s.width > 0]
+    if not live:
+        return False
+    clocked = fsm.clocked_regs
+    for s in live:
+        if s.name in clocked:
+            continue
+        writes = fsm.writes_into(s)
+        views = sorted(c.dst.view for c in writes)
+        if any(a[1] > b[0] for a, b in zip(views, views[1:])) or sum(c.dst.width for c in writes) != s.width:
+            return False
+        if any(
+            c.enable_if is not None
+            or c.alt_src is not None
+            or c.dst._dynamic_bias is not None
+            or c.src._dynamic_bias is not None
+            or c.src.name not in clocked
+            for c in writes
+        ):
+            return False
+    return True
+
+
 def _write_ooc_scripts(
     src_root: Path,
     out_dir: Path,
@@ -428,6 +452,8 @@ class RTLModel:
                     'io_delay_max': self._io_delay_minmax[1],
                 }
             )
+            if _is_output_registered(self.fsm):
+                _metadata['output_registered'] = True
         if metadata is not None:
             _metadata.update({k: v for k, v in metadata.items() if k not in _metadata})
         with open(self._path / 'metadata.json', 'w') as f:

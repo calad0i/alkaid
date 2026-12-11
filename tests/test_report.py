@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -5,6 +6,9 @@ from pathlib import Path
 import pytest
 
 from alkaid._cli.report import _load_project
+from alkaid.codegen import RTLModel
+from alkaid.codegen.rtl.rtl_model import _is_output_registered
+from alkaid.stateful import FSM, Conn, Signal
 
 
 def _minimal_vivado_utilization_report() -> str:
@@ -57,7 +61,16 @@ def test_report_prefers_authoritative_latency_cycles(tmp_path):
     assert report['latency'] == 29
     assert report['latency(ns)'] == 217.5
 
-    for meta_text in ('{"flavor": "verilog", "latency": null}\n', '{"flavor": "verilog"}\n'):
+    (tmp_path / 'metadata.json').write_text('{"flavor": "verilog", "latency": 29, "output_registered": true}\n')
+    assert _load_project(tmp_path)['latency'] == 28 and _load_project(tmp_path)['latency(ns)'] == 210.0
+    assert _load_project(tmp_path, latency_within_module=False)['latency'] == 29
+
+    x = Signal('x', True, ((0, 2, 0),), reg=False, mode='r')
+    RTLModel(FSM({}, (Conn(x, Signal('y', True, ((0, 2, 0),), reg=True, mode='w')),)), tmp_path / 'm').write()
+    assert json.loads((tmp_path / 'm/metadata.json').read_text()).get('output_registered') is True
+    assert not _is_output_registered(FSM({}, (Conn(x, Signal('y', True, ((0, 2, 0),), reg=False, mode='w')),)))
+
+    for meta_text in ('{"flavor": "verilog", "latency": null, "output_registered": true}\n', '{"flavor": "verilog"}\n'):
         (tmp_path / 'metadata.json').write_text(meta_text)
         vivado_comb = _load_project(tmp_path)
         assert vivado_comb['actual_period'] == 7.5
