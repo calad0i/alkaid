@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from copy import copy
 from typing import TYPE_CHECKING
 
-from ...types import Precision
+import numpy as np
+
+from ...trace.ops import _quantize
+from ...types import CombLogic, Precision
 from ..ordering import topo_check_and_sort
 
 if TYPE_CHECKING:
@@ -191,3 +194,88 @@ def propagate_constants(fsm: FSM) -> FSM:
     fsm.orphan_signals = tuple(orphans.values())
     fsm._has_emu = False
     return fsm
+
+
+def _specialize_comb(comb: CombLogic, fixed: Mapping[int, float]) -> CombLogic:
+    from ...trace.fixed_variable import HWConfig
+    from ...trace.fixed_variable_array import FVArray
+    from ...trace.passes import _fast_optimize
+    from ...trace.tracer import trace
+
+    live = {op.data[0] for op in comb.ops if op.opcode == -1}
+    hw, qints = HWConfig(comb.adder_size, comb.carry_size, -1), comb.inp_qint
+    raw = list(np.asarray(FVArray.from_lhs(*np.array(qints).T, hwconf=hw, latency=comb.inp_latency).as_new()))
+    inp_v = [0.0 if (i in fixed or i not in live) else v for i, v in enumerate(raw)]
+    op_v = [float(_quantize(fixed[i], *qints[i].kif)) if i in fixed else inp_v[i] for i in range(len(raw))]
+    traced = trace(FVArray(np.array(inp_v, dtype=object), hwconf=hw), comb(op_v, quantize=False), optimize=False)
+    return _fast_optimize(traced, keep_dead_inputs=True)
+
+
+def fold_invariant_lanes(fsm: FSM) -> FSM:
+    """Fold combinational logic lanes fed by invariant signals across ``fsm`` and its submodules."""
+    from ..fsm import _comb_io_signals
+
+    subs = tuple(fold_invariant_lanes(sub) for sub in fsm.submodules)
+    const: dict[tuple[str, int], float] = {
+        (s.name, i): float(v)
+        for s in fsm.signals.values()
+        if s.reg and not s.exposed and not fsm.writes_into(s) and s.rst_if is None and s.rst_to is not None
+        for i, v in enumerate(s.rst_to)
+    }
+
+    logic = dict(fsm.logic)
+    changed = False
+    while True:
+        prev = len(const)
+        for sig in fsm.signals.values():
+            writes = fsm.writes_into(sig)
+            if any(c.dst._dynamic_bias is not None or c.enable_if is not None for c in writes):
+                continue
+            for c in writes:
+                if c.src._dynamic_bias is not None:
+                    continue
+                for off, prec in enumerate(c.dst.precisions):
+                    lane = c.dst.view[0] + off
+                    if sum(w.dst.view[0] <= lane < w.dst.view[1] for w in writes) != 1:
+                        continue
+                    if (val := const.get((c.src.name, c.src.view[0] + off))) is None:
+                        continue
+                    qval = float(_quantize(val, *prec))
+                    if not c.clocked or (c.dst.rst_if is None and c.dst.rst_to is not None and c.dst.rst_to[off] == qval):
+                        const[sig.name, lane] = qval
+
+        step_changed = False
+        for name, comb in list(logic.items()):
+            inp_name, out_name = f'INTERNAL_{name}_inp', f'INTERNAL_{name}_outp'
+            live = {op.data[0] for op in comb.ops if op.opcode == -1}
+            fixed = (
+                {i: 0.0 for i in live}
+                if not fsm.writes_into(inp_name)
+                else {i: const[inp_name, i] for i in live if (inp_name, i) in const}
+            )
+            if not fixed:
+                continue
+            spec = _specialize_comb(comb, fixed)
+            if spec != comb:
+                logic[name] = comb = spec
+                changed = step_changed = True
+            for lane, idx in enumerate(comb.out_idxs):
+                if (op := comb.ops[idx]).opcode == 5:
+                    const[out_name, lane] = float(op.data[0] * op.qint.step)
+        if not step_changed and len(const) == prev:
+            break
+
+    if not changed:
+        if all(s is o for s, o in zip(subs, fsm.submodules)):
+            return fsm
+        out = copy(fsm)
+        out.submodules = subs
+        return out
+
+    cur = copy(fsm)
+    cur.logic, cur.submodules = dict(logic), subs
+    for name, comb in logic.items():
+        if comb != fsm.logic[name]:
+            for sig in _comb_io_signals(name, comb):
+                cur.replace(sig.name, sig, _in_place=True)
+    return propagate_constants(cur)

@@ -4,8 +4,6 @@ from collections.abc import Sequence
 from copy import copy
 from typing import TYPE_CHECKING
 
-from .out_reg import demote_output_regs
-
 if TYPE_CHECKING:
     from ...types import CombLogic
     from ..fsm import FSM, Signal
@@ -15,7 +13,7 @@ def _sub_prefixes(fsm: FSM, parts: Sequence[FSM] | None = None) -> list[str]:
     """Return collision-free signal and logic prefixes for each submodule of ``fsm``."""
     if not fsm.submodules:
         return []
-    parts = [demote_output_regs(flatten_fsm(sub)) for sub in fsm.submodules] if parts is None else parts
+    parts = [flatten_fsm(sub) for sub in fsm.submodules] if parts is None else parts
     ports = [{sig.name for sig in (*sub.inp_signals, *sub.out_signals)} for sub in fsm.submodules]
     taken = set(fsm.signals) | set().union(*ports)
     used = set(fsm.logic)
@@ -45,7 +43,7 @@ def flatten_fsm(fsm: FSM) -> FSM:
         return fsm
     from ..fsm import FSM, Conn
 
-    parts = [demote_output_regs(flatten_fsm(sub)) for sub in fsm.submodules]
+    parts = [flatten_fsm(sub) for sub in fsm.submodules]
     prefixes = _sub_prefixes(fsm, parts)
     ports = [{sig.name for sig in (*sub.inp_signals, *sub.out_signals)} for sub in fsm.submodules]
     logic: dict[str, CombLogic] = {}

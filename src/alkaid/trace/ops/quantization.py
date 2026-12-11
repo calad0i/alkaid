@@ -35,7 +35,7 @@ def relu(x: T, i: ArrayLike | None = None, f: ArrayLike | None = None, round_mod
 
 
 def _quantize(
-    x: NDArray[np.floating],
+    x: NDArray[np.floating] | float | int,
     k: NDArray[np.integer] | np.integer | int,
     i: NDArray[np.integer] | np.integer | int,
     f: NDArray[np.integer] | np.integer | int,

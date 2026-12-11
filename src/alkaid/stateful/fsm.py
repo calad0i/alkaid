@@ -12,7 +12,7 @@ from quantizers import fixed_quantize
 
 from ..types import CombLogic, JSONEncoder, Precision, _quantize
 from .ordering import topo_check_and_sort
-from .passes import flatten_fsm, propagate_constants
+from .passes import flatten_fsm, general_optimization
 
 FSM_SPEC_VERSION = 5
 
@@ -363,7 +363,7 @@ class FSM:
         self.submodules: tuple[FSM, ...] = tuple(submodules)
         self.larp: bool = bool(larp)
         assert not self.larp or self.name is not None, 'LARP placeholder FSM requires a name'
-        self.logic = logic
+        self.logic = dict(logic)
 
         for conn in conns:
             conn.src.read()
@@ -383,7 +383,9 @@ class FSM:
             comb_conns = tuple(topo_check_and_sort(comb_conns))
         self.comb_conns = comb_conns
         if not _sorted:
-            propagate_constants(self)
+            opt = general_optimization(self)
+            if opt is not self:
+                self.__dict__.update(opt.__dict__)
         if _signal_order:
             self._signals = {k: self._signals[k] for k in _signal_order if k in self._signals} | self._signals
         _check_single_assignment(self.reg_conns)
@@ -534,6 +536,13 @@ class FSM:
         orphans = tuple(_sub(s) for s in self.orphan_signals if s.name != old)
         order = [new if k == old else k for k in self._signals]
         if _in_place:
+            for c in conns:
+                c.src.read()
+                c.dst.write()
+                if c.enable_if is not None:
+                    c.enable_if.read()
+                if c.alt_src is not None:
+                    c.alt_src.read()
             self.comb_conns = tuple(c for c in conns if not c.clocked)
             self.reg_conns = tuple(c for c in conns if c.clocked)
             self._set_signals(conns)
@@ -586,8 +595,9 @@ class FSM:
 
     @property
     def latency(self) -> int | None:
+        """!!! If reporting end-to-end latency, if outputs are registered, substract 1 cycle for delay of the module itself."""
         if self.scheduled and self.out_signals:
-            return max(s.schedule.bias - s.reg for s in self.out_signals)  # type: ignore[union-attr]
+            return max(s.schedule.bias for s in self.out_signals)  # type: ignore[union-attr]
         return None
 
     def to_dict(self) -> dict:

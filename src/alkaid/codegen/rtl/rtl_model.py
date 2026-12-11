@@ -170,7 +170,7 @@ def fsm_config_gen(fsm: FSM, module_name: str) -> str:
         while rst.name not in inp_names:
             assert rst.name not in seen_chain, f'Cycle in reset-control chain at {rst.name}'
             seen_chain.add(rst.name)
-            drivers = [conn for conn in fsm.comb_conns + fsm.reg_conns if conn.dst.name == rst.name and conn.dst.view == rst.view]
+            drivers = [conn for conn in fsm.writes_into(rst) if conn.dst.view == rst.view]
             assert len(drivers) == 1, f'Internal reset control {rst.name} must have one direct driver'
             driver = drivers[0]
             assert driver.enable_if is None and driver.alt_src is None, (

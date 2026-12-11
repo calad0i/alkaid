@@ -31,7 +31,7 @@ def demote_output_regs(fsm: FSM) -> FSM:
         reg = copy(orig)
         reg.name, reg.exposed, reg.schedule = name, False, None
         cur.add_signal(reg)
-        cur = cur.replace(orig, reg)
+        cur.replace(orig, reg, _in_place=True)
         tail.append(Conn(reg, Signal(orig.name, True, orig._precisions, reg=False, schedule=orig.schedule, mode='w')))
     return FSM(
         dict(cur.logic),

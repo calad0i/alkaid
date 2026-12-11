@@ -959,7 +959,7 @@ def test_sole_reset_ports_and_resumed_scheduled_run(temp_directory, rtl_flavor):
 def test_submodules_hierarchy_and_flatten(tmp_path):
     from alkaid import load_design
     from alkaid.stateful import flatten_fsm
-    from alkaid.stateful.passes import demote_output_regs, sanitize_hdl_fsm
+    from alkaid.stateful.passes import sanitize_hdl_fsm
 
     w = ((1, 8, 0),)
     rst = Signal('rst', True, ((0, 1, 0),), reg=False, mode='r')
@@ -992,8 +992,9 @@ def test_submodules_hierarchy_and_flatten(tmp_path):
         submodules=(sub, ip),
     )
 
+    assert not any(s.reg for m in (parent, *parent.submodules) for s in m.out_signals)
     flat = flatten_fsm(parent)
-    assert not flat.submodules and parent.reg_bits == flat.reg_bits == 27 and parent.II == 1 and parent.latency == 2
+    assert not flat.submodules and parent.reg_bits == flat.reg_bits == 27 and parent.II == 1 and parent.latency == 3
     assert [s.name for s in parent.fed_signals] == ['x'] and [s.name for s in parent.reset_signals] == ['rst']
     assert RTLModel(parent, tmp_path / 'rtl', ternary_fuse=False)._prj_name == 'hier_core'
 
@@ -1004,6 +1005,80 @@ def test_submodules_hierarchy_and_flatten(tmp_path):
     assert load_design(tmp_path / 'hier.json.gz') == parent
 
     with pytest.warns(UserWarning):
-        san = sanitize_hdl_fsm(demote_output_regs(parent), flavor='vhdl', top_name='top_hier')
+        san = sanitize_hdl_fsm(parent, flavor='vhdl', top_name='top_hier')
     assert [(s.name, s.larp) for s in san.submodules] == [('p_0_stage', False), ('pass_ip', True)]
     np.testing.assert_array_equal(san.predict(stim)['y'].ravel(), [4.0, -1.0, 6.0])
+
+
+def test_fold_invariant_lanes_and_cse():
+    from alkaid.stateful import general_optimization
+    from alkaid.stateful.passes import common_subexpression_elimination, fold_invariant_lanes
+
+    p6, p13 = ((0, 6, 0),), ((0, 13, 0),)
+    madd = _trace_comb([0, 0, 0], [6, 6, 6], [0, 0, 0], lambda v: quantize(v[0] * v[1] + v[2], 0, 13, 0))
+    add = _trace_comb([0, 0], [6, 6], [0, 0], lambda v: quantize(v[0] + v[1], 0, 6, 0))
+    m1_in, m1_out = _comb_io_signals('m1', madd)
+    m2_in, m2_out = _comb_io_signals('m2', madd)
+    c1_in, c1_out = _comb_io_signals('c1', add)
+    c2_in, c2_out = _comb_io_signals('c2', add)
+    sm1_in, sm1_out = _comb_io_signals('sm1', madd)
+    sm2_in, sm2_out = _comb_io_signals('sm2', madd)
+
+    x = Signal('x', True, p6, reg=False, mode='r')
+    k2, k3 = Signal('k2', False, p6, reg=True, rst_to=(2,)), Signal('k3', False, p6, reg=True, rst_to=(3,))
+    k5, k7 = Signal('k5', False, p6, reg=True, rst_to=(5,)), Signal('k7', False, p6, reg=True, rst_to=(7,))
+    sk = Signal('sk', False, p6, reg=True, rst_to=(3,))
+
+    sub_conns = (
+        Conn(Signal('sx', True, p6, reg=False, mode='r'), sm1_in[0:1]),
+        Conn(sk, sm1_in[1:2]),
+        Conn(sk, sm1_in[2:3]),
+        Conn(Signal('sx', True, p6, reg=False, mode='r'), sm2_in[0:1]),
+        Conn(sk, sm2_in[1:2]),
+        Conn(sk, sm2_in[2:3]),
+        Conn(sm1_out, Signal('sq1', True, p13, reg=False, mode='w')),
+        Conn(sm2_out, Signal('sq2', True, p13, reg=False, mode='w')),
+    )
+    conns = (
+        Conn(k2, c1_in[0:1]),
+        Conn(k3, c1_in[1:2]),
+        Conn(c1_out, c2_in[0:1]),
+        Conn(k2, c2_in[1:2]),
+        Conn(x, m1_in[0:1]),
+        Conn(k5, m1_in[1:2]),
+        Conn(c2_out, m1_in[2:3]),
+        Conn(x, m2_in[0:1]),
+        Conn(c1_out, m2_in[1:2]),
+        Conn(k7, m2_in[2:3]),
+        Conn(m1_out, Signal('y1', True, p13, reg=False, mode='w')),
+        Conn(m2_out, Signal('y2', True, p13, reg=False, mode='w')),
+        Conn(x, Signal('sx', False, p6, reg=False)),
+        Conn(Signal('sq1', False, p13, reg=False), Signal('sy1', True, p13, reg=False, mode='w')),
+        Conn(Signal('sq2', False, p13, reg=False), Signal('sy2', True, p13, reg=False, mode='w')),
+    )
+
+    # Default-on in FSM(): c1=2+3=5 and c2=5+2=7 fold away, specializing m1 and m2 to 5*x+7 and merging them into m1.
+    raw = FSM(
+        {'c1': add, 'c2': add, 'm1': madd, 'm2': madd},
+        conns,
+        _sorted=True,
+        submodules=(FSM({'sm1': madd, 'sm2': madd}, sub_conns, _sorted=True, name='sub_madd'),),
+    )
+    opt = FSM(
+        {'c1': add, 'c2': add, 'm1': madd, 'm2': madd},
+        conns,
+        submodules=(FSM({'sm1': madd, 'sm2': madd}, sub_conns, name='sub_madd'),),
+    )
+    assert set(opt.logic) == {'m1'} and set(opt.submodules[0].logic) == {'sm1'}
+    assert not any(op.opcode == 7 for comb in (*opt.logic.values(), *opt.submodules[0].logic.values()) for op in comb.ops)
+    assert general_optimization(opt) is opt
+    assert fold_invariant_lanes(opt) is opt and common_subexpression_elimination(opt) is opt
+    assert len(opt.writes_into('INTERNAL_m1_inp')) == 1
+    assert opt.reads_from('INTERNAL_m1_outp') == opt.uses('INTERNAL_m1_outp')
+    with pytest.raises(AssertionError, match='must be present in FSM'):
+        opt.replace('x', 'nonexistent')
+
+    stim = {'x': np.array([[0.0], [3.0], [11.0], [42.0]])}
+    ref, got = raw.run(stim, scheduled=False), opt.run(stim, scheduled=False)
+    for k in ref:
+        np.testing.assert_array_equal(got[k], ref[k])
