@@ -4,7 +4,7 @@ from copy import copy
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from ..fsm import FSM, Signal
+    from ..fsm import FSM
 
 
 def demote_output_regs(fsm: FSM) -> FSM:
@@ -19,41 +19,27 @@ def demote_output_regs(fsm: FSM) -> FSM:
         return out
     from ..fsm import FSM, Conn, Signal
 
-    taken = {s.lower() for s in fsm.signals}
-    renamed: dict[str, str] = {}
-    for s in out_regs:
-        name = f'{s.name}_reg'
+    cur = copy(fsm)
+    cur.submodules = subs
+    taken = {s.lower() for s in cur.signals}
+    tail: list[Conn] = []
+    for orig in out_regs:
+        name = f'{orig.name}_reg'
         while name.lower() in taken:
             name += '0'
         taken.add(name.lower())
-        renamed[s.name] = name
-
-    def _remap(s: Signal) -> Signal:
-        s = copy(s)
-        if s.name in renamed:
-            s.name, s.exposed, s.schedule = renamed[s.name], False, None
-        if s.rst_if is not None:
-            s.rst_if = _remap(s.rst_if)
-        if s._dynamic_bias is not None:
-            s._dynamic_bias = (_remap(s._dynamic_bias[0]), s._dynamic_bias[1])
-        return s
-
-    conns = [
-        Conn(
-            _remap(c.src),
-            _remap(c.dst),
-            _remap(c.enable_if) if c.enable_if is not None else None,
-            _remap(c.alt_src) if c.alt_src is not None else None,
-        )
-        for c in fsm.comb_conns + fsm.reg_conns
-    ] + [Conn(_remap(s), Signal(s.name, True, s._precisions, reg=False, schedule=s.schedule, mode='w')) for s in out_regs]
+        reg = copy(orig)
+        reg.name, reg.exposed, reg.schedule = name, False, None
+        cur.add_signal(reg)
+        cur = cur.replace(orig, reg)
+        tail.append(Conn(reg, Signal(orig.name, True, orig._precisions, reg=False, schedule=orig.schedule, mode='w')))
     return FSM(
-        dict(fsm.logic),
-        tuple(conns),
-        tuple(_remap(s) for s in fsm.orphan_signals),
+        dict(cur.logic),
+        cur.conns + tuple(tail),
+        cur.orphan_signals,
         _sorted=True,
-        name=fsm.name,
+        name=cur.name,
         submodules=subs,
-        larp=fsm.larp,
+        larp=cur.larp,
         _signal_order=fsm._signals,
     )

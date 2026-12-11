@@ -333,7 +333,7 @@ def _init_buf(sig: Signal) -> np.ndarray:
 
 def _non_reset_consumers(fsm: 'FSM') -> set[str]:
     used: set[str] = set()
-    for conn in fsm.comb_conns + fsm.reg_conns:
+    for conn in fsm.conns:
         for side in (conn.src, conn.dst, conn.enable_if, conn.alt_src):
             if side is not None:
                 used.add(side.name)
@@ -460,6 +460,96 @@ class FSM:
                     _add_signal(sig)
 
         self._signals = signals
+
+    @property
+    def conns(self) -> tuple[Conn, ...]:
+        return self.comb_conns + self.reg_conns
+
+    def writes_into(self, sig: Signal | str) -> tuple[Conn, ...]:
+        name = sig if isinstance(sig, str) else sig.name
+        return tuple(c for c in self.conns if c.dst.name == name)
+
+    def reads_from(self, sig: Signal | str) -> tuple[Conn, ...]:
+        name = sig if isinstance(sig, str) else sig.name
+        return tuple(
+            c
+            for c in self.conns
+            if any(
+                s is not None and (s.name == name or (s._dynamic_bias is not None and s._dynamic_bias[0].name == name))
+                for s in (c.src, c.enable_if, c.alt_src)
+            )
+            or (c.dst._dynamic_bias is not None and c.dst._dynamic_bias[0].name == name)
+        )
+
+    def uses(self, sig: Signal | str) -> tuple[Conn, ...]:
+        writes = self.writes_into(sig)
+        seen = {id(c) for c in writes}
+        return writes + tuple(c for c in self.reads_from(sig) if id(c) not in seen)
+
+    def add_signal(self, sig: Signal) -> None:
+        raw = sig.raw
+        if raw.name in self.signals:
+            cur = self.signals[raw.name]
+            assert (cur._precisions, cur.reg, cur.exposed, cur.rst_if, cur._rst_to) == (
+                raw._precisions,
+                raw.reg,
+                raw.exposed,
+                raw.rst_if,
+                raw._rst_to,
+            ), f'Conflicting declarations for signal {raw.name!r}'
+            return
+        self.orphan_signals = (*self.orphan_signals, raw)
+
+    def replace(self, sig: Signal | str, new_sig: Signal | str, *, _in_place: bool = False) -> 'FSM':
+        old = sig if isinstance(sig, str) else sig.name
+        new = new_sig if isinstance(new_sig, str) else new_sig.name
+        sigs = self.signals
+        assert new in sigs, f'Replacement signal {new!r} must be present in FSM'
+        if old not in sigs or (old == new and isinstance(new_sig, str)):
+            return self
+        target = sigs[new] if isinstance(new_sig, str) else new_sig.raw
+
+        def _sub(s: Signal) -> Signal:
+            rst = _sub(s.rst_if) if s.rst_if is not None else None
+            dyn = None if s._dynamic_bias is None else (_sub(s._dynamic_bias[0]), s._dynamic_bias[1])
+            if s.name == old:
+                out = target[s.view[0] : s.view[1]]
+                out._dynamic_bias = dyn
+                return out
+            if rst is not s.rst_if or (dyn is not None and dyn[0] is not s._dynamic_bias[0]):  # type: ignore[index]
+                out = copy(s)
+                out.rst_if, out._dynamic_bias = rst, dyn
+                return out
+            return s
+
+        conns = tuple(
+            Conn(
+                _sub(c.src),
+                _sub(c.dst),
+                _sub(c.enable_if) if c.enable_if is not None else None,
+                _sub(c.alt_src) if c.alt_src is not None else None,
+            )
+            for c in self.conns
+        )
+        orphans = tuple(_sub(s) for s in self.orphan_signals if s.name != old)
+        order = [new if k == old else k for k in self._signals]
+        if _in_place:
+            self.comb_conns = tuple(c for c in conns if not c.clocked)
+            self.reg_conns = tuple(c for c in conns if c.clocked)
+            self._set_signals(conns)
+            self._signals = {k: self._signals[k] for k in order if k in self._signals} | self._signals
+            self.orphan_signals = tuple(s.raw for s in orphans if s.name not in self._signals)
+            self._has_emu = False
+            return self
+        return FSM(
+            dict(self.logic),
+            conns,
+            orphans,
+            name=self.name,
+            submodules=self.submodules,
+            larp=self.larp,
+            _signal_order=order,
+        )
 
     @property
     def wires(self) -> dict[str, Signal]:
