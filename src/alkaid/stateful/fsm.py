@@ -278,8 +278,11 @@ class Conn:
         assert self.src.size == self.dst.size, 'Source and destination views must have the same width'
 
         if self.alt_src is not None:
+            assert self.enable_if is not None, 'Alternative source requires enable_if'
             assert self.alt_src.size == self.dst.size, 'Alternative source view must match destination width'
             assert self.src.reg == self.alt_src.reg, 'Source and alternative source must both be registers or both be wires'
+        if not self.clocked and self.enable_if is not None:
+            assert self.alt_src is not None, 'Unclocked connection with enable_if requires alt_src (no comb latch)'
 
     @property
     def clocked(self) -> bool:
