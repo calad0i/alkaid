@@ -90,3 +90,33 @@ def upgrade_model_data(data: Sequence, spec_version: int | None, target_version:
         spec_version, upgrade = _UPGRADE_STEPS[spec_version]
         data = upgrade(data)
     return data
+
+
+def _upgrade_fsm_v4_to_v5(data: dict) -> dict:
+    return {
+        'name': None,
+        'logic': data['logic'],
+        'conns': data['conns'],
+        'signal_order': data['signal_order'],
+        'orphan_signals': [],
+        'submodules': [],
+        'larp': False,
+    }
+
+
+_FSM_UPGRADE_STEPS = {
+    4: (5, _upgrade_fsm_v4_to_v5),
+}
+
+
+def compatible_fsm_upgrade_versions() -> tuple[int, ...]:
+    return tuple(sorted(_FSM_UPGRADE_STEPS))
+
+
+def upgrade_fsm_data(data: dict, spec_version: int | None, target_version: int) -> dict:
+    while spec_version != target_version:
+        if spec_version not in _FSM_UPGRADE_STEPS:
+            raise ValueError(f'Cannot upgrade FSM spec version {spec_version} to {target_version}')
+        spec_version, upgrade = _FSM_UPGRADE_STEPS[spec_version]
+        data = upgrade(data)
+    return data

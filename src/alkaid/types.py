@@ -498,11 +498,11 @@ class CombLogic(_CombLogic):
         """Return a v4 ALIR JSON dictionary converted from an older dictionary."""
         from ._compat import compatible_upgrade_versions, upgrade_model_data
 
+        if dump.get('meta') not in ('ALIRModel', 'DAISModel'):
+            raise ValueError(f'Unknown model type {dump.get("meta")}')
         spec_version = dump.get('spec_version')
         if spec_version == ALIR_SPEC_VERSION:
             return dump
-        if dump.get('meta') not in ('ALIRModel', 'DAISModel'):
-            raise ValueError(f'Unknown model type {dump.get("meta")}')
 
         try:
             data = upgrade_model_data(dump['model'], spec_version, ALIR_SPEC_VERSION)

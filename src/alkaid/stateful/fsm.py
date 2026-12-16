@@ -615,25 +615,43 @@ class FSM:
             },
         }
 
+    @staticmethod
+    def upgrade_dict(dump: dict) -> dict:
+        from .._compat import compatible_fsm_upgrade_versions, upgrade_fsm_data
+
+        if dump.get('meta') != 'ALIRFSM':
+            raise ValueError(f'Unknown FSM type {dump.get("meta")}')
+        spec_version = dump.get('spec_version')
+        if spec_version == FSM_SPEC_VERSION:
+            return dump
+        try:
+            data = upgrade_fsm_data(dump['fsm'], spec_version, FSM_SPEC_VERSION)
+        except ValueError as exc:
+            versions = ', '.join(map(str, compatible_fsm_upgrade_versions()))
+            raise ValueError(
+                f'Cannot handle FSM spec version {spec_version}; current version: {FSM_SPEC_VERSION}, '
+                f'compatible upgrade versions: {versions}'
+            ) from exc
+        return {'meta': 'ALIRFSM', 'spec_version': FSM_SPEC_VERSION, 'fsm': data}
+
     @classmethod
     def from_dict(cls, d: dict, raw: bool = False) -> 'FSM':
         if not raw:
             assert d['meta'] == 'ALIRFSM', 'Not an ALIR FSM'
-            assert d['spec_version'] in (4, 5, FSM_SPEC_VERSION), f'Unsupported FSM spec version {d["spec_version"]}'
-            d = d['fsm']
+            d = cls.upgrade_dict(d)['fsm']
 
         logic = {name: CombLogic.from_dict(cl, raw=True) for name, cl in d['logic'].items()}
         conns = tuple(Conn.from_dict(c) for c in d['conns'])
-        orphan_signals = tuple(Signal.from_list(s) for s in d.get('orphan_signals', ()))
-        submodules = tuple(cls.from_dict(sub, raw=True) for sub in d.get('submodules', ()))
+        orphan_signals = tuple(Signal.from_list(s) for s in d['orphan_signals'])
+        submodules = tuple(cls.from_dict(sub, raw=True) for sub in d['submodules'])
         return cls(
             logic,
             conns,
             orphan_signals,
             _sorted=True,
-            name=d.get('name'),
+            name=d['name'],
             submodules=submodules,
-            larp=bool(d.get('larp', False)),
+            larp=bool(d['larp']),
             _signal_order=d['signal_order'],
         )
 
