@@ -4,7 +4,6 @@ import os
 import re
 import shutil
 from collections.abc import Mapping, Sequence
-from copy import copy
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -13,7 +12,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ...stateful import FSM, Signal
-from ...stateful.passes import hdl_unit_reserved, sanitize_hdl_fsm, sanitize_hdl_ident
+from ...stateful.passes import fuse_fsm_ternary, hdl_unit_reserved, sanitize_hdl_fsm, sanitize_hdl_ident
 from ...trace.passes import add_surrogate, dead_code_elimin, fuse_ternary_adders
 from ...trace.pipeline import to_pipeline
 from ...types import CombLogic, Precision
@@ -332,14 +331,7 @@ class RTLModel:
             else:
                 self.fsm = to_pipeline(comb, n_stages=1, reg_inp=False, reg_out=False, verbose=False)
         else:
-            if not ternary_fuse:
-                self.fsm = logic
-            else:
-                self.fsm = copy(logic)
-                self.fsm.logic = {
-                    name: add_surrogate(dead_code_elimin(fuse_ternary_adders(comb)), _skip_op8_cost=True)
-                    for name, comb in logic.logic.items()
-                }
+            self.fsm = fuse_fsm_ternary(logic) if ternary_fuse else logic
 
         _validate_period0_comb_only(self.fsm)
         self._signals = self.fsm.inp_signals + self.fsm.out_signals
