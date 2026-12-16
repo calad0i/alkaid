@@ -208,7 +208,7 @@ def _counter_fsm():
     return FSM({'inc': comb}, conns)
 
 
-def test_verilog_dynamic_alt_src_enable_lowers_to_continuous_mux(temp_directory):
+def test_verilog_dynamic_alt_src_enable(temp_directory):
     a = Signal('a', True, ((0, 4, 0),), reg=False, mode='r')
     b = Signal('b', True, ((0, 4, 0),), reg=False, mode='r')
     sel = Signal('sel', True, ((0, 1, 0),), reg=False, mode='r')
@@ -220,8 +220,8 @@ def test_verilog_dynamic_alt_src_enable_lowers_to_continuous_mux(temp_directory)
     top = (path / 'src' / 'dynamic_alt_src_mux.v').read_text()
 
     assert 'if (sel)' not in top
-    assert 'assign y[0:0] = sel ? a[0:0] : b[0:0];' in top
-    assert 'assign y[3:3] = sel ? a[3:3] : b[3:3];' in top
+    assert 'assign y[3:0] = sel ? a[3:0] : b[3:0];' in top
+    assert top.count(' ? ') == 1
 
 
 @pytest.mark.parametrize('flavor', ('verilog', 'vhdl'))
