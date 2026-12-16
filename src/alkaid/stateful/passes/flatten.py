@@ -10,25 +10,26 @@ if TYPE_CHECKING:
 
 
 def _sub_prefixes(fsm: FSM, parts: Sequence[FSM] | None = None) -> list[str]:
-    """Return collision-free signal and logic prefixes for each submodule of ``fsm``."""
-    if not fsm.submodules:
+    """Return collision-free signal and logic prefixes for each submodule instance of ``fsm``."""
+    if not fsm.sub_insts:
         return []
-    parts = [flatten_fsm(sub) for sub in fsm.submodules] if parts is None else parts
-    ports = [{sig.name for sig in (*sub.inp_signals, *sub.out_signals)} for sub in fsm.submodules]
-    taken = set(fsm.signals) | set().union(*ports)
+    flat_by_key = {k: flatten_fsm(sub) for k, sub in fsm.submodules.items()} if parts is None else None
+    part_list = [flat_by_key[k] for k, _ in fsm.sub_insts] if flat_by_key is not None else list(parts or ())
+    taken = set(fsm.signals) | {t for _, pm in fsm.sub_insts for t in pm.values()}
     used = set(fsm.logic)
     prefixes: list[str] = []
     step = 0
-    for sub, part, bound in zip(fsm.submodules, parts, ports):
+    for (k, pm), part in zip(fsm.sub_insts, part_list):
+        sub = fsm.submodules[k]
         while True:
             prefix = f'sub{step}_'
             step += 1
             sigs = {
                 f'INTERNAL_{prefix}{n.removeprefix("INTERNAL_")}' if n.startswith('INTERNAL_') else prefix + n
                 for n in part.signals
-                if n not in bound
+                if n not in pm
             }
-            blocks = {prefix + k for k in (*part.logic, *sub.logic)}
+            blocks = {prefix + b for b in (*part.logic, *sub.logic)}
             if sigs.isdisjoint(taken) and blocks.isdisjoint(used):
                 taken |= sigs
                 used |= blocks
@@ -38,25 +39,26 @@ def _sub_prefixes(fsm: FSM, parts: Sequence[FSM] | None = None) -> list[str]:
 
 
 def flatten_fsm(fsm: FSM) -> FSM:
-    """Inline all ``fsm.submodules`` recursively into a single flat FSM."""
-    if not fsm.submodules:
+    """Inline all ``fsm.sub_insts`` recursively into a single flat FSM."""
+    if not fsm.sub_insts:
         return fsm
     from ..fsm import FSM, Conn
 
-    parts = [flatten_fsm(sub) for sub in fsm.submodules]
+    flat_by_key = {k: flatten_fsm(sub) for k, sub in fsm.submodules.items()}
+    parts = [flat_by_key[k] for k, _ in fsm.sub_insts]
     prefixes = _sub_prefixes(fsm, parts)
-    ports = [{sig.name for sig in (*sub.inp_signals, *sub.out_signals)} for sub in fsm.submodules]
+    port_maps = [pm for _, pm in fsm.sub_insts]
     logic: dict[str, CombLogic] = {}
     signals: dict[str, Signal] = {}
     links: dict[str, tuple[tuple[str, int, int] | None, tuple[str, int, int, int] | None]] = {}
     refs: list[tuple[tuple[str, int, int, str, tuple[str, int, int, int] | None] | None, ...]] = []
 
     for i, part in enumerate((fsm, *parts)):
-        prefix, bound = (prefixes[i - 1], ports[i - 1]) if i else ('', set())
+        prefix, pm = (prefixes[i - 1], port_maps[i - 1]) if i else ('', {})
 
-        def named(name: str, _prefix: str = prefix, _bound: set[str] = bound) -> str:
-            if name in _bound:
-                return name
+        def named(name: str, _prefix: str = prefix, _pm: dict[str, str] = pm) -> str:
+            if name in _pm:
+                return _pm[name]
             return f'INTERNAL_{_prefix}{name.removeprefix("INTERNAL_")}' if name.startswith('INTERNAL_') else _prefix + name
 
         def bias(sig: Signal) -> tuple[str, int, int, int] | None:
@@ -65,10 +67,10 @@ def flatten_fsm(fsm: FSM) -> FSM:
             address, mult = sig._dynamic_bias
             return (named(address.name), address.view[0], address.view[1], mult)
 
-        logic.update((prefix + key, comb) for key, comb in part.logic.items())
+        logic.update((prefix + name, comb) for name, comb in part.logic.items())
         for name, sig in part.signals.items():
             target = named(name)
-            if i and name in bound and target in signals:
+            if i and name in pm and target in signals:
                 if 'r' in sig.mode:
                     signals[target].read()
                 if 'w' in sig.mode:

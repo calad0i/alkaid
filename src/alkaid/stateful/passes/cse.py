@@ -31,7 +31,7 @@ def common_subexpression_elimination(fsm: FSM) -> FSM:
     """Merge combinational logic blocks with identical ALIR programs and input wiring to a fixpoint."""
     from ..fsm import _comb_io_signals
 
-    subs = tuple(common_subexpression_elimination(sub) for sub in fsm.submodules)
+    subs = {k: common_subexpression_elimination(sub) for k, sub in fsm.submodules.items()}
     cur = fsm
     while True:
         buckets: dict[tuple, list[str]] = {}
@@ -52,6 +52,7 @@ def common_subexpression_elimination(fsm: FSM) -> FSM:
             break
         if cur is fsm:
             cur = copy(fsm)
+            cur._has_emu = False
         dropped = {old for old, _ in pairs}
         drop_inps = {f'INTERNAL_{old}_inp' for old in dropped}
         cur.logic = {k: v for k, v in cur.logic.items() if k not in dropped}
@@ -64,9 +65,10 @@ def common_subexpression_elimination(fsm: FSM) -> FSM:
             cur.replace(f'INTERNAL_{old}_outp', keep_out, _in_place=True)
 
     if cur is fsm:
-        if all(s is o for s, o in zip(subs, fsm.submodules)):
+        if all(subs[k] is fsm.submodules[k] for k in subs):
             return fsm
         out = copy(fsm)
+        out._has_emu = False
         out.submodules = subs
         return out
 

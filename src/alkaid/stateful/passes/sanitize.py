@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable
 from copy import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -195,9 +195,10 @@ def _sanitize_map(names: Iterable[str], taken: set[str], reserved: set[str], *, 
 
 def _rename_fsm(
     fsm: FSM,
-    logic_map: Mapping[str, str],
-    sig_map: Mapping[str, str],
-    submodules: Sequence[FSM] | None = None,
+    logic_map: dict[str, str],
+    sig_map: dict[str, str],
+    submodules: dict[str, FSM] | None = None,
+    sub_insts: tuple[tuple[str, dict[str, str]], ...] | None = None,
 ) -> FSM:
     from ..fsm import FSM, Conn
 
@@ -211,15 +212,9 @@ def _rename_fsm(
         return out_sig
 
     if submodules is None:
-        subs_list: list[FSM] = []
-        for sub in fsm.submodules:
-            port_map = {
-                sig.name: sig_map[sig.name]
-                for sig in sub.signals.values()
-                if sig.exposed and sig.name in sig_map and sig_map[sig.name] != sig.name
-            }
-            subs_list.append(_rename_fsm(sub, {}, port_map) if port_map else sub)
-        submodules = tuple(subs_list)
+        submodules = fsm.submodules
+    if sub_insts is None:
+        sub_insts = tuple((k, {p: sig_map.get(t, t) for p, t in pm.items()}) for k, pm in fsm.sub_insts)
 
     conns = tuple(
         Conn(
@@ -232,7 +227,16 @@ def _rename_fsm(
     )
     logic = {logic_map.get(key, key): comb for key, comb in fsm.logic.items()}
     orphan_signals = tuple(_rename_sig(sig) for sig in fsm.orphan_signals)
-    out = FSM(logic, conns, orphan_signals=orphan_signals, _sorted=True, name=fsm.name, submodules=submodules, larp=fsm.larp)
+    out = FSM(
+        logic,
+        conns,
+        orphan_signals=orphan_signals,
+        _optimized=True,
+        name=fsm.name,
+        submodules=submodules,
+        larp=fsm.larp,
+        sub_insts=sub_insts,
+    )
     out._signals = {sig_map.get(key, key): _rename_sig(sig) for key, sig in fsm._signals.items()}
     return out
 
@@ -254,13 +258,16 @@ def sanitize_hdl_fsm(fsm: FSM, flavor: str = 'vhdl', top_name: str | None = None
         self_norm = norm(fsm.name)
         unit_reserved |= {self_norm, f'{self_norm}_wrapper', f'{self_norm}_tables'}
         sig_reserved |= {self_norm, f'{self_norm}_wrapper', norm(f'V{self_norm}_wrapper'), f'{self_norm}_inst'}
-    sub_names = [
-        sanitize_hdl_ident(sub.name, flavor=flavor, reserved=unit_reserved, _stacklevel=3) if sub.name is not None else None
-        for sub in fsm.submodules
-    ]
-    logic_reserved = unit_reserved | {norm(n) for n in sub_names if n is not None}
+    sub_taken = set(unit_reserved)
+    sub_names = {
+        k: sanitize_hdl_ident(sub.name, taken=sub_taken, flavor=flavor, reserved=unit_reserved, _stacklevel=3)
+        if sub.name is not None
+        else None
+        for k, sub in fsm.submodules.items()
+    }
+    logic_reserved = unit_reserved | {norm(n) for n in sub_names.values() if n is not None}
     sub_inst_prefix = '_sub' if flavor == 'verilog' else 'inst_sub'
-    for i in range(len(fsm.submodules)):
+    for i in range(len(fsm.sub_insts)):
         sig_reserved.add(norm(f'{sub_inst_prefix}{i}'))
 
     logic_map = _sanitize_map(fsm.logic, set(logic_reserved), logic_reserved, flavor=flavor)
@@ -278,29 +285,36 @@ def sanitize_hdl_fsm(fsm: FSM, flavor: str = 'vhdl', top_name: str | None = None
                 sig_map[key] = san_key
                 sig_taken.add(norm(san_key))
 
-    all_sig_names = list(
-        dict.fromkeys([*fsm.signals, *(s.name for sub in fsm.submodules for s in sub.signals.values() if s.exposed)])
-    )
+    all_sig_names = list(dict.fromkeys([*fsm.signals, *(t for _, pm in fsm.sub_insts for t in pm.values())]))
     sig_map |= _sanitize_map((s for s in all_sig_names if s not in logic_io_signals), sig_taken, sig_reserved, flavor=flavor)
 
-    new_subs: list[FSM] = []
-    for sub, sub_name in zip(fsm.submodules, sub_names):
-        port_map = {
-            sig.name: sig_map[sig.name]
-            for sig in sub.signals.values()
-            if sig.exposed and sig.name in sig_map and sig_map[sig.name] != sig.name
-        }
-        sub_aligned = _rename_fsm(sub, {}, port_map) if port_map else sub
-        if sub_name is not None and sub_aligned.name != sub_name:
-            if sub_aligned is sub:
-                sub_aligned = copy(sub_aligned)
+    new_subs: dict[str, FSM] = {}
+    for k, sub in fsm.submodules.items():
+        sub_aligned = sub
+        if (sub_name := sub_names[k]) is not None and sub_aligned.name != sub_name:
+            sub_aligned = copy(sub_aligned)
             sub_aligned.name = sub_name
-        new_subs.append(sanitize_hdl_fsm(sub_aligned, flavor=flavor, top_name=top_name))
+        new_subs[k] = sanitize_hdl_fsm(sub_aligned, flavor=flavor, top_name=top_name)
+
+    new_sub_insts = tuple(
+        (
+            k,
+            {
+                sp.name: sig_map.get(pm[op.name], pm[op.name])
+                for op, sp in zip(
+                    (*fsm.submodules[k].inp_signals, *fsm.submodules[k].out_signals),
+                    (*new_subs[k].inp_signals, *new_subs[k].out_signals),
+                )
+            },
+        )
+        for k, pm in fsm.sub_insts
+    )
 
     if (
         all(k == v for k, v in logic_map.items())
         and all(k == v for k, v in sig_map.items())
-        and all(ns is os for ns, os in zip(new_subs, fsm.submodules))
+        and all(new_subs[k] is fsm.submodules[k] for k in new_subs)
+        and new_sub_insts == fsm.sub_insts
     ):
         return fsm
-    return _rename_fsm(fsm, logic_map, sig_map, submodules=new_subs)
+    return _rename_fsm(fsm, logic_map, sig_map, submodules=new_subs, sub_insts=new_sub_insts)

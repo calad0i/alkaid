@@ -72,7 +72,7 @@ def _validate_period0_comb_only(fsm: FSM):
 
 
 def _all_combs(fsm: FSM) -> list[CombLogic]:
-    return [*fsm.logic.values(), *(c for sub in fsm.submodules for c in _all_combs(sub))]
+    return [*fsm.logic.values(), *(c for sub in fsm.submodules.values() for c in _all_combs(sub))]
 
 
 def _is_output_registered(fsm: FSM) -> bool:

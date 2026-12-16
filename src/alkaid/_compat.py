@@ -99,7 +99,8 @@ def _upgrade_fsm_v4_to_v5(data: dict) -> dict:
         'conns': data['conns'],
         'signal_order': data['signal_order'],
         'orphan_signals': [],
-        'submodules': [],
+        'submodules': {},
+        'sub_insts': [],
         'larp': False,
     }
 

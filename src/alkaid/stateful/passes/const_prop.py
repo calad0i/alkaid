@@ -59,9 +59,11 @@ def propagate_constants(fsm: FSM) -> FSM:
     """Fold constant/zero-bit CombLogic blocks, drop dead/zero-bit internals, and preserve exposed ports."""
     from ..fsm import Conn, Signal
 
-    if fsm.submodules:
-        fsm.submodules = tuple(propagate_constants(sub) for sub in fsm.submodules)
-
+    orig = fsm
+    subs = {k: propagate_constants(sub) for k, sub in fsm.submodules.items()}
+    fsm = copy(fsm)
+    fsm.logic = dict(fsm.logic)
+    fsm.submodules = subs
     orig_comb_conns = fsm.comb_conns
     orig_order = tuple(fsm.signals)
 
@@ -89,8 +91,10 @@ def propagate_constants(fsm: FSM) -> FSM:
     signals = fsm.signals
     memo: dict[int, Signal] = {}
     exposed = [_strip_zero_width(sig, memo) for sig in signals.values() if sig.exposed]
+    sub_bound = [signals[t] for t in dict.fromkeys(v for _, pm in fsm.sub_insts for v in pm.values()) if t in signals]
+    roots = (*exposed, *sub_bound)
     cur_conns = list(fsm.conns)
-    taken = _referenced_names(cur_conns, exposed)
+    taken = _referenced_names(cur_conns, roots)
     const_wires: dict[str, Signal] = {}
     alias_conns: list[Conn] = []
 
@@ -127,7 +131,7 @@ def propagate_constants(fsm: FSM) -> FSM:
             alt = _strip_zero_width(conn.alt_src, memo) if conn.alt_src is not None else None
             next_conns.append(_make_conn(src, dst, enable_if=en, alt_src=alt))
 
-        used = _referenced_names(next_conns, exposed)
+        used = _referenced_names(next_conns, roots)
         dead = [name for name in fsm.logic if f'INTERNAL_{name}_outp' not in used]
         cur_conns = next_conns
         if not dead:
@@ -139,7 +143,7 @@ def propagate_constants(fsm: FSM) -> FSM:
     zero_srcs = [s for c in cur_conns for s in (c.src, c.alt_src) if s is not None and not s.exposed and s.width == 0]
     if zero_srcs:
         max_size = max(s.size for s in zero_srcs)
-        used = _referenced_names(cur_conns, exposed)
+        used = _referenced_names(cur_conns, roots)
         zero_name = 'INTERNAL_ZERO'
         while zero_name in used or zero_name in taken:
             zero_name = f'_{zero_name}'
@@ -166,7 +170,7 @@ def propagate_constants(fsm: FSM) -> FSM:
         ]
 
     if alias_conns:
-        final_used = _referenced_names(cur_conns, exposed)
+        final_used = _referenced_names(cur_conns, roots)
         cur_conns = [c for c in alias_conns if c.dst.name in final_used] + cur_conns
 
     new_comb_conns = tuple(c for c in cur_conns if not c.clocked)
@@ -192,6 +196,14 @@ def propagate_constants(fsm: FSM) -> FSM:
         _add_orphan(sig)
 
     fsm.orphan_signals = tuple(orphans.values())
+    if (
+        fsm.logic == orig.logic
+        and fsm.comb_conns == orig.comb_conns
+        and fsm.reg_conns == orig.reg_conns
+        and fsm.orphan_signals == orig.orphan_signals
+        and all(subs[k] is orig.submodules[k] for k in subs)
+    ):
+        return orig
     fsm._has_emu = False
     return fsm
 
@@ -215,7 +227,7 @@ def fold_invariant_lanes(fsm: FSM) -> FSM:
     """Fold combinational logic lanes fed by invariant signals across ``fsm`` and its submodules."""
     from ..fsm import _comb_io_signals
 
-    subs = tuple(fold_invariant_lanes(sub) for sub in fsm.submodules)
+    subs = {k: fold_invariant_lanes(sub) for k, sub in fsm.submodules.items()}
     const: dict[tuple[str, int], float] = {
         (s.name, i): float(v)
         for s in fsm.signals.values()
@@ -266,13 +278,15 @@ def fold_invariant_lanes(fsm: FSM) -> FSM:
             break
 
     if not changed:
-        if all(s is o for s, o in zip(subs, fsm.submodules)):
+        if all(subs[k] is fsm.submodules[k] for k in subs):
             return fsm
         out = copy(fsm)
+        out._has_emu = False
         out.submodules = subs
         return out
 
     cur = copy(fsm)
+    cur._has_emu = False
     cur.logic, cur.submodules = dict(logic), subs
     for name, comb in logic.items():
         if comb != fsm.logic[name]:

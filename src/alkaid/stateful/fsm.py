@@ -345,6 +345,11 @@ def _non_reset_consumers(fsm: 'FSM') -> set[str]:
     return used
 
 
+def _bind_ports(sub: 'FSM', pm: Mapping[str, str]) -> dict[str, str]:
+    ports = {p.name: pm.get(p.name, p.name) for p in (*sub.inp_signals, *sub.out_signals)}
+    return ports
+
+
 class FSM:
     """Finite state machine with combinational logic blocks, connections, and optional sub-FSMs."""
 
@@ -353,17 +358,46 @@ class FSM:
         logic: dict[str, CombLogic],
         conns: tuple[Conn, ...],
         orphan_signals: Sequence[Signal] = (),
-        _sorted: bool = False,
+        _optimized: bool = False,
         name: str | None = None,
-        submodules: Sequence['FSM'] = (),
+        submodules: Mapping[str, 'FSM'] | None = None,
         larp: bool = False,
         _signal_order: Iterable[str] = (),
+        sub_insts: Sequence[tuple[str, Mapping[str, str]]] | None = None,
     ):
+        """Finite State Machine
+
+        Parameters
+        ----------
+        logic : dict[str, CombLogic]
+            Combinational logic blocks, tag->CombLogic
+        conns : tuple[Conn, ...]
+            Wires. Special names: INTERNAL_{tag}_inp and INTERNAL_{tag}_outp are for io of combinational logic blocks.
+            Ones registered in .sub_insts are connected to sub-fsms.
+        orphan_signals : Sequence[Signal], optional
+            Signals not connected to any conn. Used to define a const, etc.
+        _optimized : bool, optional
+            If conns are canonically sorted and general optimization passes are run, by default False
+        name : str | None, optional
+            Name for the FSM. If larp is True, it is the primitive/macro name the FSM represents, by default None
+        submodules : Mapping[str, FSM] | None, optional
+            Sub-FSM definitions, key->FSM, by default None
+        larp : bool, optional
+            If the FSM module is functionally equivalent to a the named primitive/macro (which shall emit as it), by default False
+        _signal_order : Iterable[str], optional
+            If provided, the order of signals in .signals will follow this order first, by default ()
+        sub_insts : Sequence[tuple[str, Mapping[str, str]]] | None, optional
+            Sub-FSM instances as (sub_key, port_map) pairs, by default None as identity-mapped instance per submodule
+        """
+
         self.name: str | None = name
-        self.submodules: tuple[FSM, ...] = tuple(submodules)
         self.larp: bool = bool(larp)
         assert not self.larp or self.name is not None, 'LARP placeholder FSM requires a name'
-        self.logic = dict(logic)
+        self.logic: dict[str, CombLogic] = dict(logic)
+        subs = dict(submodules) if submodules is not None else {}
+        raw_subs = [(k, {}) for k in subs] if sub_insts is None else sub_insts
+        self.sub_insts: tuple[tuple[str, dict[str, str]], ...] = tuple((k, _bind_ports(subs[k], pm)) for k, pm in raw_subs)
+        self.submodules: dict[str, FSM] = {k: subs[k] for k in dict.fromkeys(k for k, _ in self.sub_insts)}
 
         for conn in conns:
             conn.src.read()
@@ -379,10 +413,10 @@ class FSM:
         self._set_signals(conns)
         self.orphan_signals: tuple[Signal, ...] = tuple(s.raw for s in orphan_signals if s.name not in self._signals)
 
-        if not _sorted:
+        if not _optimized:
             comb_conns = tuple(topo_check_and_sort(comb_conns))
         self.comb_conns = comb_conns
-        if not _sorted:
+        if not _optimized:
             opt = general_optimization(self)
             if opt is not self:
                 self.__dict__.update(opt.__dict__)
@@ -401,8 +435,9 @@ class FSM:
         return tuple(sig for sig in self.signals.values() if sig.exposed and sig.mode == 'r')
 
     def _sole_reset_names(self) -> set[str]:
-        sub_rsts = {p.name for sub in self.submodules for p in sub.reset_signals}
-        sub_other = {p.name for sub in self.submodules for p in (*sub.inp_signals, *sub.out_signals) if p.name not in sub_rsts}
+        sub_rst_ports = {k: {p.name for p in sub.reset_signals} for k, sub in self.submodules.items()}
+        sub_rsts = {pm[p] for k, pm in self.sub_insts for p in sub_rst_ports[k]}
+        sub_other = {t for k, pm in self.sub_insts for p, t in pm.items() if p not in sub_rst_ports[k]}
         rst_used = {sig.rst_if.name for sig in self.signals.values() if sig.rst_if is not None} | sub_rsts
         return rst_used - _non_reset_consumers(self) - sub_other
 
@@ -535,6 +570,7 @@ class FSM:
         )
         orphans = tuple(_sub(s) for s in self.orphan_signals if s.name != old)
         order = [new if k == old else k for k in self._signals]
+        insts = tuple((k, {p: (new if t == old else t) for p, t in pm.items()}) for k, pm in self.sub_insts)
         if _in_place:
             for c in conns:
                 c.src.read()
@@ -545,6 +581,7 @@ class FSM:
                     c.alt_src.read()
             self.comb_conns = tuple(c for c in conns if not c.clocked)
             self.reg_conns = tuple(c for c in conns if c.clocked)
+            self.sub_insts = insts
             self._set_signals(conns)
             self._signals = {k: self._signals[k] for k in order if k in self._signals} | self._signals
             self.orphan_signals = tuple(s.raw for s in orphans if s.name not in self._signals)
@@ -558,6 +595,7 @@ class FSM:
             submodules=self.submodules,
             larp=self.larp,
             _signal_order=order,
+            sub_insts=insts,
         )
 
     @property
@@ -575,11 +613,11 @@ class FSM:
 
     @property
     def has_clocked_regs(self) -> bool:
-        return bool(self.clocked_regs) or any(sub.has_clocked_regs for sub in self.submodules)
+        return bool(self.clocked_regs) or any(sub.has_clocked_regs for sub in self.submodules.values())
 
     @property
     def reg_bits(self) -> int:
-        return sum(sig.width for sig in self.clocked_regs.values()) + sum(sub.reg_bits for sub in self.submodules)
+        return sum(sig.width for sig in self.clocked_regs.values()) + sum(self.submodules[k].reg_bits for k, _ in self.sub_insts)
 
     @property
     def scheduled(self) -> bool:
@@ -610,7 +648,8 @@ class FSM:
                 'conns': self.comb_conns + self.reg_conns,
                 'signal_order': list(self.signals),
                 'orphan_signals': self.orphan_signals,
-                'submodules': [sub.to_dict()['fsm'] for sub in self.submodules],
+                'submodules': {k: sub.to_dict()['fsm'] for k, sub in self.submodules.items()},
+                'sub_insts': [[k, dict(pm)] for k, pm in self.sub_insts],
                 'larp': self.larp,
             },
         }
@@ -643,16 +682,18 @@ class FSM:
         logic = {name: CombLogic.from_dict(cl, raw=True) for name, cl in d['logic'].items()}
         conns = tuple(Conn.from_dict(c) for c in d['conns'])
         orphan_signals = tuple(Signal.from_list(s) for s in d['orphan_signals'])
-        submodules = tuple(cls.from_dict(sub, raw=True) for sub in d['submodules'])
+        submodules = {k: cls.from_dict(sub, raw=True) for k, sub in d['submodules'].items()}
+        sub_insts = tuple((k, pm) for k, pm in d['sub_insts'])
         return cls(
             logic,
             conns,
             orphan_signals,
-            _sorted=True,
+            _optimized=True,
             name=d['name'],
             submodules=submodules,
             larp=bool(d['larp']),
             _signal_order=d['signal_order'],
+            sub_insts=sub_insts,
         )
 
     def save(self, path: str | Path, compresslevel: int = 6):
@@ -709,6 +750,7 @@ class FSM:
             and self.reg_conns == other.reg_conns
             and self.orphan_signals == other.orphan_signals
             and self.submodules == other.submodules
+            and self.sub_insts == other.sub_insts
             and self.larp == other.larp
         )
 
