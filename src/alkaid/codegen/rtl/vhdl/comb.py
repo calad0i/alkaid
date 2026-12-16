@@ -62,7 +62,7 @@ def ssa_gen(sol: CombLogic, neg_repo: dict[int, tuple[int, str]], print_latency:
                     if bw > 1:
                         line = f'v{i} <= {v0_name}({i0} downto {i1}) and ({bw - 1} downto 0 => not {v0_name}({bw0 - 1}));'
                     else:
-                        line = f'v{i}(0) <= {v0_name}(0) and (not {v0_name}({bw0 - 1}));'
+                        line = f'v{i}(0) <= {v0_name}({i1}) and (not {v0_name}({bw0 - 1}));'
                 else:
                     line = f'v{i} <= {v0_name}({i0} downto {i1});'
 
