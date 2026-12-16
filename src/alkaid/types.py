@@ -199,6 +199,21 @@ class CombLogic(_CombLogic):
     the tables referenced by opcode 8 operations when present.
     """
 
+    def __hash__(self) -> int:
+        return hash(
+            (
+                self.shape,
+                tuple(self.inp_shifts),
+                tuple(self.out_idxs),
+                tuple(self.out_shifts),
+                tuple(self.out_negs),
+                tuple(self.ops),
+                self.carry_size,
+                self.adder_size,
+                self.lookup_tables,
+            )
+        )
+
     def __call__(self, inp: 'list | np.ndarray | tuple | FVArray', quantize=True, debug=False, dump=False):
         """Execute the ALIR program with the pure-Python interpreter.
 

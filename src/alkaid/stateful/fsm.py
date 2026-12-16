@@ -63,6 +63,9 @@ class ModuloSchedule:
             return False
         return self.toggle == other.toggle and self.period == other.period and self.bias == other.bias
 
+    def __hash__(self) -> int:
+        return hash((self.toggle, self.period, self.bias))
+
     def to_list(self):
         return [tuple(t + self.bias for t in self.toggle), self.period]
 
@@ -348,6 +351,20 @@ def _non_reset_consumers(fsm: 'FSM') -> set[str]:
 def _bind_ports(sub: 'FSM', pm: Mapping[str, str]) -> dict[str, str]:
     ports = {p.name: pm.get(p.name, p.name) for p in (*sub.inp_signals, *sub.out_signals)}
     return ports
+
+
+def _freeze(obj):
+    if isinstance(obj, CombLogic):
+        return obj
+    if hasattr(obj, 'to_dict'):
+        return _freeze(obj.to_dict())
+    if hasattr(obj, 'to_list'):
+        return _freeze(obj.to_list())
+    if isinstance(obj, dict):
+        return tuple((k, _freeze(v)) for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return tuple(_freeze(x) for x in obj)
+    return obj
 
 
 class FSM:
@@ -739,6 +756,9 @@ class FSM:
         """Evaluate scheduled frames. Each period denotes an independent frame without cross-frame state dependencies."""
         self._init_emu()
         return self._emu.predict(data)
+
+    def __hash__(self) -> int:
+        return hash(_freeze(self.to_dict()['fsm']))
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, FSM):
