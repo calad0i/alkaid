@@ -1080,6 +1080,19 @@ def test_fold_invariant_lanes_and_cse():
     with pytest.raises(AssertionError, match='must be present in FSM'):
         opt.replace('x', 'nonexistent')
 
+    a, b = Signal('a', True, p6, reg=False, mode='r'), Signal('b', True, p6, reg=False, mode='w')
+    w_shared = Signal('w', False, p6, reg=False)
+    f_shared = FSM({}, (Conn(a, w_shared), Conn(w_shared, b)), _optimized=True)
+    f_inline = FSM({}, (Conn(a, Signal('w', False, p6, reg=False)), Conn(Signal('w', False, p6, reg=False), b)), _optimized=True)
+    assert f_shared == f_inline and hash(f_shared) == hash(f_inline)
+    sub_leaf = FSM(
+        {}, (Conn(Signal('si', True, p6, reg=False, mode='r'), Signal('so', True, p6, reg=False, mode='w')),), _optimized=True
+    )
+    f_sub = FSM(
+        {}, (), orphan_signals=(a, b), _optimized=True, submodules={'s': sub_leaf}, sub_insts=(('s', {'si': 'u', 'so': 'b'}),)
+    )
+    assert set(f_sub.replace('u', 'a').sub_insts[0][1].values()) == {'a', 'b'}
+
     stim = {'x': np.array([[0.0], [3.0], [11.0], [42.0]])}
     ref, got = raw.run(stim, scheduled=False), opt.run(stim, scheduled=False)
     for k in ref:

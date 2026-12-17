@@ -479,12 +479,12 @@ class FSM:
     def _set_signals(self, conns: Sequence[Conn]):
         signals: dict[str, Signal] = {}
 
-        seen_refs: set[int] = set()
+        seen_refs: dict[int, Signal] = {}
 
         def _add_signal(sig: Signal):
             if id(sig) in seen_refs:
                 return
-            seen_refs.add(id(sig))
+            seen_refs[id(sig)] = sig
             if sig.name not in signals:
                 signals[sig.name] = sig.raw
             else:
@@ -513,6 +513,8 @@ class FSM:
                 if sig is not None:
                     _add_signal(sig)
 
+        for sig in seen_refs.values():
+            sig.mode = signals[sig.name].mode
         self._signals = signals
 
     @property
@@ -559,7 +561,8 @@ class FSM:
         new = new_sig if isinstance(new_sig, str) else new_sig.name
         sigs = self.signals
         assert new in sigs, f'Replacement signal {new!r} must be present in FSM'
-        if old not in sigs or (old == new and isinstance(new_sig, str)):
+        in_insts = any(old in pm.values() for _, pm in self.sub_insts)
+        if (old not in sigs and not in_insts) or (old == new and isinstance(new_sig, str)):
             return self
         target = sigs[new] if isinstance(new_sig, str) else new_sig.raw
 
