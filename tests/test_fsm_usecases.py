@@ -989,10 +989,10 @@ def test_submodules_hierarchy_and_flatten(tmp_path):
             Conn(Signal('sub0_r', False, w, reg=False), y),
         ),
         name='hier_core',
-        submodules=(sub, ip),
+        submodules={'0-stage': sub, 'pass_ip': ip},
     )
 
-    assert not any(s.reg for m in (parent, *parent.submodules) for s in m.out_signals)
+    assert not any(s.reg for m in (parent, *parent.submodules.values()) for s in m.out_signals)
     flat = flatten_fsm(parent)
     assert not flat.submodules and parent.reg_bits == flat.reg_bits == 27 and parent.II == 1 and parent.latency == 3
     assert [s.name for s in parent.fed_signals] == ['x'] and [s.name for s in parent.reset_signals] == ['rst']
@@ -1006,7 +1006,7 @@ def test_submodules_hierarchy_and_flatten(tmp_path):
 
     with pytest.warns(UserWarning):
         san = sanitize_hdl_fsm(parent, flavor='vhdl', top_name='top_hier')
-    assert [(s.name, s.larp) for s in san.submodules] == [('p_0_stage', False), ('pass_ip', True)]
+    assert [(s.name, s.larp) for s in san.submodules.values()] == [('p_0_stage', False), ('pass_ip', True)]
     np.testing.assert_array_equal(san.predict(stim)['y'].ravel(), [4.0, -1.0, 6.0])
 
 
@@ -1061,16 +1061,18 @@ def test_fold_invariant_lanes_and_cse():
     raw = FSM(
         {'c1': add, 'c2': add, 'm1': madd, 'm2': madd},
         conns,
-        _sorted=True,
-        submodules=(FSM({'sm1': madd, 'sm2': madd}, sub_conns, _sorted=True, name='sub_madd'),),
+        _optimized=True,
+        submodules={'sub_madd': FSM({'sm1': madd, 'sm2': madd}, sub_conns, _optimized=True, name='sub_madd')},
     )
     opt = FSM(
         {'c1': add, 'c2': add, 'm1': madd, 'm2': madd},
         conns,
-        submodules=(FSM({'sm1': madd, 'sm2': madd}, sub_conns, name='sub_madd'),),
+        submodules={'sub_madd': FSM({'sm1': madd, 'sm2': madd}, sub_conns, name='sub_madd')},
     )
-    assert set(opt.logic) == {'m1'} and set(opt.submodules[0].logic) == {'sm1'}
-    assert not any(op.opcode == 7 for comb in (*opt.logic.values(), *opt.submodules[0].logic.values()) for op in comb.ops)
+    assert set(opt.logic) == {'m1'} and set(opt.submodules['sub_madd'].logic) == {'sm1'}
+    assert not any(
+        op.opcode == 7 for comb in (*opt.logic.values(), *opt.submodules['sub_madd'].logic.values()) for op in comb.ops
+    )
     assert general_optimization(opt) is opt
     assert fold_invariant_lanes(opt) is opt and common_subexpression_elimination(opt) is opt
     assert len(opt.writes_into('INTERNAL_m1_inp')) == 1

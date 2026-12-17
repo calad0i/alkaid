@@ -4,11 +4,12 @@ import re
 from collections.abc import Callable, Collection, Iterable
 from copy import copy
 from dataclasses import dataclass
+from itertools import count
 from typing import TYPE_CHECKING
 from warnings import warn
 
 if TYPE_CHECKING:
-    from ..fsm import FSM, Signal
+    from ..fsm import FSM
 
 _VHDL_IDENT_RE = re.compile(r'^[A-Za-z](?:_?[A-Za-z0-9])*$')
 _VERILOG_IDENT_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
@@ -200,44 +201,34 @@ def _rename_fsm(
     submodules: dict[str, FSM] | None = None,
     sub_insts: tuple[tuple[str, dict[str, str]], ...] | None = None,
 ) -> FSM:
-    from ..fsm import FSM, Conn
+    out = copy(fsm)
+    out._has_emu = False
+    out.logic = {logic_map.get(k, k): c for k, c in fsm.logic.items()}
+    if submodules is not None:
+        out.submodules = submodules
 
-    def _rename_sig(sig: Signal) -> Signal:
-        out_sig = copy(sig)
-        out_sig.name = sig_map.get(sig.name, sig.name)
-        if sig.rst_if is not None:
-            out_sig.rst_if = _rename_sig(sig.rst_if)
-        if sig._dynamic_bias is not None:
-            out_sig._dynamic_bias = (_rename_sig(sig._dynamic_bias[0]), sig._dynamic_bias[1])
-        return out_sig
+    def _move(old: str, new: str) -> None:
+        sig = copy(out.signals[old])
+        sig.name = new
+        out.add_signal(sig)
+        out.replace(old, sig, _in_place=True)
 
-    if submodules is None:
-        submodules = fsm.submodules
-    if sub_insts is None:
-        sub_insts = tuple((k, {p: sig_map.get(t, t) for p, t in pm.items()}) for k, pm in fsm.sub_insts)
-
-    conns = tuple(
-        Conn(
-            _rename_sig(conn.src),
-            _rename_sig(conn.dst),
-            None if conn.enable_if is None else _rename_sig(conn.enable_if),
-            None if conn.alt_src is None else _rename_sig(conn.alt_src),
-        )
-        for conn in fsm.comb_conns + fsm.reg_conns
-    )
-    logic = {logic_map.get(key, key): comb for key, comb in fsm.logic.items()}
-    orphan_signals = tuple(_rename_sig(sig) for sig in fsm.orphan_signals)
-    out = FSM(
-        logic,
-        conns,
-        orphan_signals=orphan_signals,
-        _optimized=True,
-        name=fsm.name,
-        submodules=submodules,
-        larp=fsm.larp,
-        sub_insts=sub_insts,
-    )
-    out._signals = {sig_map.get(key, key): _rename_sig(sig) for key, sig in fsm._signals.items()}
+    taken = set(out.signals) | set(sig_map.values())
+    deferred: list[tuple[str, str]] = []
+    for old, new in sig_map.items():
+        if old == new or old not in out.signals:
+            continue
+        if new in out.signals:
+            tmp = next(t for i in count() if (t := f'__tmp_{i}') not in taken)
+            taken.add(tmp)
+            _move(old, tmp)
+            deferred.append((tmp, new))
+        else:
+            _move(old, new)
+    for tmp, new in deferred:
+        _move(tmp, new)
+    if sub_insts is not None:
+        out.sub_insts = sub_insts
     return out
 
 

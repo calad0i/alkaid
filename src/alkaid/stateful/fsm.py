@@ -585,7 +585,11 @@ class FSM:
             )
             for c in self.conns
         )
-        orphans = tuple(_sub(s) for s in self.orphan_signals if s.name != old)
+        seen_orphans: dict[str, Signal] = {}
+        for s in self.orphan_signals:
+            rs = _sub(s).raw
+            seen_orphans.setdefault(rs.name, rs)
+        orphans = tuple(seen_orphans.values())
         order = [new if k == old else k for k in self._signals]
         insts = tuple((k, {p: (new if t == old else t) for p, t in pm.items()}) for k, pm in self.sub_insts)
         if _in_place:
