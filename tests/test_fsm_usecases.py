@@ -8,6 +8,7 @@ import pytest
 from alkaid.codegen import RTLModel
 from alkaid.stateful import FSM, Conn, ModuloSchedule, Signal
 from alkaid.stateful.fsm import FSMEmu, _comb_io_signals
+from alkaid.stateful.passes import demote_output_regs
 from alkaid.trace import FVArray, trace
 from alkaid.trace.ops import quantize
 from alkaid.trace.passes import optimize
@@ -822,6 +823,7 @@ def test_hdl_identifier_sanitization(temp_directory, rtl_flavor):
         ),
         _optimized=True,
     )
+    fsm = demote_output_regs(fsm)
 
     path = Path(temp_directory) / rtl_flavor / 'adversarial_names'
     with pytest.warns(UserWarning):
