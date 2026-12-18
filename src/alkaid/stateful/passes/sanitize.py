@@ -236,11 +236,12 @@ def sanitize_hdl_fsm(fsm: FSM, flavor: str = 'vhdl', top_name: str | None = None
     """Lower FSM logic and signal names to valid, collision-free HDL identifiers for ``flavor``."""
     if fsm.larp:
         return fsm
+    from ...codegen.rtl._utils import _all_combs
     from ...codegen.rtl.verilog.lookup import lookup_name, lookup_ops
 
     spec = _get_spec(flavor)
     norm = spec.norm
-    table_names = {norm(lookup_name(comb, op)) for comb in fsm.logic.values() for op in lookup_ops(comb)}
+    table_names = {norm(lookup_name(comb, op)) for comb in _all_combs(fsm) for op in lookup_ops(comb)}
     unit_reserved = {norm(s) for s in hdl_unit_reserved(flavor, comb=True)} | table_names
     sig_reserved = {norm(s) for s in (spec.keywords | spec.std_names)}
     if top_name is not None:

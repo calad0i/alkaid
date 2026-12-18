@@ -16,7 +16,7 @@ from ...stateful.passes import fuse_fsm_ternary, hdl_unit_reserved, sanitize_hdl
 from ...trace.passes import add_surrogate, dead_code_elimin, fuse_ternary_adders
 from ...trace.pipeline import to_pipeline
 from ...types import CombLogic, Precision
-from ._utils import canon_name, run_make_build, verilator_warn_suppression
+from ._utils import _all_combs, canon_name, run_make_build, verilator_warn_suppression
 
 P_I64 = ctypes.POINTER(ctypes.c_int64)
 P_F64 = ctypes.POINTER(ctypes.c_double)
@@ -69,10 +69,6 @@ def _validate_period0_comb_only(fsm: FSM):
     has_period0_schedule = any(sig.schedule is not None and sig.schedule.period == 0 for sig in fsm.inp_signals + fsm.out_signals)
     if has_period0_schedule and fsm.has_clocked_regs:
         raise ValueError('period-0 schedules are only valid for combinational FSMs with no registers')
-
-
-def _all_combs(fsm: FSM) -> list[CombLogic]:
-    return [*fsm.logic.values(), *(c for sub in fsm.submodules.values() for c in _all_combs(sub))]
 
 
 def _is_output_registered(fsm: FSM) -> bool:
@@ -171,29 +167,25 @@ def verilog_comb_logic_gen_xls(sol: CombLogic, fn_name: str, print_latency: bool
     return verilog
 
 
-def fsm_config_gen(fsm: FSM, module_name: str) -> str:
-    signals = fsm.inp_signals + fsm.out_signals
-    n_inputs = len(fsm.inp_signals)
-    n_outputs = len(fsm.out_signals)
-    sizes_str = ', '.join(str(sig.size) for sig in signals)
-    top_module = f'{module_name}_wrapper'
-    inp_names = {port.name for port in fsm.inp_signals}
-    name_to_id = {sig.name: i for i, sig in enumerate(signals)}
-
-    reset_ids: list[int] = []
-    seen_resets: set[str] = set()
-    reset_assert_cycles = 0
-    for sig in fsm.signals.values():
-        if sig.rst_if is None:
-            continue
-        rst = sig.rst_if
-        assert rst.size == 1 and rst.width == 1, f'Reset control {rst.name} must be a single bit'
-        assert_cycles = 1
-        seen_chain: set[str] = set()
+def _collect_reset_chains(cur: FSM) -> list[tuple[Signal, int]]:
+    inp_names = {port.name for port in cur.inp_signals}
+    sigs = cur.signals
+    sub_chains = {k: _collect_reset_chains(sub) for k, sub in cur.submodules.items()}
+    chains: list[tuple[Signal, int]] = [
+        (sigs[pm[sr.name]][sr.view[0] : sr.view[1]], sc) for k, pm in cur.sub_insts for sr, sc in sub_chains[k]
+    ]
+    for sig in sigs.values():
+        if sig.rst_if is not None:
+            assert sig.rst_if.size == 1 and sig.rst_if.width == 1, f'Reset control {sig.rst_if.name} must be a single bit'
+            chains.append((sig.rst_if, 1))
+    resolved: list[tuple[Signal, int]] = []
+    for rst, cycles in chains:
+        seen: set[tuple[str, tuple[int, int]]] = set()
         while rst.name not in inp_names:
-            assert rst.name not in seen_chain, f'Cycle in reset-control chain at {rst.name}'
-            seen_chain.add(rst.name)
-            drivers = [conn for conn in fsm.writes_into(rst) if conn.dst.view == rst.view]
+            key = (rst.name, rst.view)
+            assert key not in seen, f'Cycle in reset-control chain at {rst.name}'
+            seen.add(key)
+            drivers = [conn for conn in cur.writes_into(rst) if conn.dst.view == rst.view]
             assert len(drivers) == 1, f'Internal reset control {rst.name} must have one direct driver'
             driver = drivers[0]
             assert driver.enable_if is None and driver.alt_src is None, (
@@ -201,7 +193,23 @@ def fsm_config_gen(fsm: FSM, module_name: str) -> str:
             )
             rst = driver.src
             assert rst.size == 1 and rst.width == 1, f'Reset control {rst.name} must be a single bit'
-            assert_cycles += int(driver.clocked)
+            cycles += int(driver.clocked)
+        resolved.append((rst, cycles))
+    return resolved
+
+
+def fsm_config_gen(fsm: FSM, module_name: str) -> str:
+    signals = fsm.inp_signals + fsm.out_signals
+    n_inputs = len(fsm.inp_signals)
+    n_outputs = len(fsm.out_signals)
+    sizes_str = ', '.join(str(sig.size) for sig in signals)
+    top_module = f'{module_name}_wrapper'
+    name_to_id = {sig.name: i for i, sig in enumerate(signals)}
+
+    reset_ids: list[int] = []
+    seen_resets: set[str] = set()
+    reset_assert_cycles = 0
+    for rst, assert_cycles in _collect_reset_chains(fsm):
         reset_assert_cycles = max(reset_assert_cycles, assert_cycles)
         if rst.name not in seen_resets:
             seen_resets.add(rst.name)
@@ -299,7 +307,7 @@ class RTLModel:
         assert self._flavor in ('vhdl', 'verilog'), f'Unsupported flavor {flavor}, only vhdl and verilog are supported.'
 
         self._path = Path(path).resolve()
-        raw_name = prj_name or (logic.name if isinstance(logic, FSM) and logic.name else canon_name(self._path.stem))
+        raw_name = prj_name or (logic.name if isinstance(logic, FSM) else canon_name(self._path.stem))
         self._prj_name = sanitize_hdl_ident(
             raw_name,
             flavor=self._flavor,

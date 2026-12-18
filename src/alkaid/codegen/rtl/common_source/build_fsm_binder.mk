@@ -18,6 +18,7 @@ VHDL_FSM_SOURCE = ../src/$(TOP_MODULE:_wrapper=).vhd
 VHDL_TOP_SOURCES = $(VHDL_FSM_SOURCE) $(filter-out $(VHDL_FSM_SOURCE),$(VHDL_WRAPPER_SOURCE))
 VHDL_TABLE_SOURCES = $(wildcard ../src/*_tables.vhd)
 VHDL_COMB_SOURCES = $(filter-out $(VHDL_WRAPPER_SOURCE) $(VHDL_FSM_SOURCE) $(VHDL_TABLE_SOURCES),$(wildcard ../src/*.vhd))
+VHDL_SOURCES = $(VHDL_STATIC_SOURCES) $(VHDL_TABLE_SOURCES) $(VHDL_COMB_SOURCES) $(VHDL_TOP_SOURCES)
 VHDL_SYNTH_SOURCE = $(TOP_MODULE).v
 
 ifneq ($(filter $(SOURCE_TYPE),verilog vhdl),$(SOURCE_TYPE))
@@ -30,9 +31,11 @@ else
 VERILATOR_SOURCES = $(VERILOG_SOURCES)
 endif
 
-$(VHDL_SYNTH_SOURCE): $(VHDL_STATIC_SOURCES) $(VHDL_TABLE_SOURCES) $(VHDL_COMB_SOURCES) $(VHDL_TOP_SOURCES)
+$(VHDL_SYNTH_SOURCE): $(VHDL_SOURCES)
 	mkdir -p obj_dir
-	ghdl -a --std=08 --workdir=obj_dir $(VHDL_STATIC_SOURCES) $(VHDL_TABLE_SOURCES) $(VHDL_COMB_SOURCES) $(VHDL_TOP_SOURCES)
+	rm -f obj_dir/*.cf
+	ghdl -i --std=08 --workdir=obj_dir $(VHDL_SOURCES)
+	ghdl -a --std=08 --workdir=obj_dir $$(ghdl --elab-order --std=08 --workdir=obj_dir $(TOP_MODULE))
 	ghdl synth --std=08 --workdir=obj_dir --out=verilog $(TOP_MODULE) > $(VHDL_SYNTH_SOURCE)
 
 ./obj_dir/libV$(VMOD_PREFIX).a ./obj_dir/libverilated.a ./obj_dir/V$(VMOD_PREFIX)__ALL.a: $(VERILATOR_SOURCES)

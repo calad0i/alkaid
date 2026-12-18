@@ -1,12 +1,25 @@
+from __future__ import annotations
+
 import re
 import subprocess
 import sys
 import warnings
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ...stateful import FSM
+    from ...types import CombLogic
 
 
 def canon_name(name: str) -> str:
     return re.sub(r'\W|^(?=\d)', '_', name)
+
+
+def _all_combs(fsm: FSM) -> list[CombLogic]:
+    if fsm.larp:
+        return []
+    return list(dict.fromkeys([*fsm.logic.values(), *(c for sub in fsm.submodules.values() for c in _all_combs(sub))]))
 
 
 def verilator_warn_suppression() -> str:

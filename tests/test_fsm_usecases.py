@@ -1051,6 +1051,45 @@ def test_submodules_hierarchy_and_flatten(tmp_path):
     np.testing.assert_array_equal(san.predict(stim)['y'].ravel(), [4.0, -1.0, 6.0])
 
 
+def _hierarchical_lut_fsm(*, larp=False):
+    u4 = ((0, 4, 0),)
+    table = np.arange(16, dtype=np.float64) ** 2 % 13
+    lut = _trace_comb([0], [4], [0], lambda v: quantize(v[0].lookup(table), 0, 4, 0))
+    lut_in, lut_out = _comb_io_signals('lut', lut)
+    din = Signal('din', True, u4, reg=False, mode='r')
+    dout = Signal('dout', True, u4, reg=True, mode='w', rst_to=(0,))
+    stage = FSM({'lut': lut}, (Conn(din, lut_in), Conn(lut_out, dout)), name='lut_stage', larp=larp)
+
+    x = Signal('x', True, u4, reg=False, mode='r')
+    y = Signal('y', True, u4, reg=False, mode='w')
+    return FSM(
+        {},
+        (Conn(x, Signal('din', False, u4, reg=False)), Conn(Signal('dout', False, u4, reg=False), y)),
+        name='hier_core',
+        submodules={'stage': stage},
+    )
+
+
+def test_submodule_hierarchical_emission(tmp_path, rtl_flavor):
+    model = RTLModel(_hierarchical_lut_fsm(), tmp_path, flavor=rtl_flavor)
+    model.compile(nproc=1)
+    suffix, comment = ('v', '//') if rtl_flavor == 'verilog' else ('vhd', '--')
+    src = tmp_path / 'src'
+    assert 'fsm_0' in (src / f'hier_core.{suffix}').read_text()
+    assert f'{comment} lut_stage' in (src / f'fsm_0.{suffix}').read_text()
+    assert (src / f'hier_core_tables.{suffix}').is_file()
+    got = model.run({'x': np.array([2.0, 4.0, 5.0, 0.0])}, scheduled=False)
+    np.testing.assert_array_equal(got['y'].ravel(), [0, 4, 3, 12])
+
+
+@pytest.mark.parametrize(('flavor', 'suffix'), [('verilog', 'v'), ('vhdl', 'vhd')])
+def test_larp_submodule_emission(tmp_path, flavor, suffix):
+    RTLModel(_hierarchical_lut_fsm(larp=True), tmp_path, flavor=flavor).write()
+    src = tmp_path / 'src'
+    assert 'lut_stage' in (src / f'hier_core.{suffix}').read_text()
+    assert {p.stem for p in src.glob(f'*.{suffix}')} == {'hier_core', 'hier_core_wrapper'}
+
+
 def test_fold_invariant_lanes_and_cse():
     from alkaid.stateful import canonicalize_fsm, general_optimization
     from alkaid.stateful.passes import common_subexpression_elimination, fold_invariant_lanes

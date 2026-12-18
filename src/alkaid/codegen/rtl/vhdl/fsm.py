@@ -5,6 +5,7 @@ import numpy as np
 from ....stateful import FSM, Conn, Signal
 from ....stateful.passes import hdl_unit_reserved, sanitize_hdl_fsm, sanitize_hdl_ident
 from ....types import Precision
+from .._utils import _all_combs
 from ..verilog.io_map import BitMap, gen_io_map
 from .comb import comb_logic_gen
 from .lookup import lookup_source
@@ -158,7 +159,7 @@ def _header(fsm: FSM, entity: str, pad: bool, attributes: Sequence[str] = ()) ->
         return sig.size * sum(_padded_prec(sig.precisions)) if pad else sig.width
 
     ports = [f'{sig.name}: in std_logic_vector({width(sig) - 1} downto 0)' for sig in fsm.inp_signals if pad or sig.width]
-    if fsm.clocked_regs:
+    if fsm.has_clocked_regs:
         ports = ['clk: in std_logic'] + ports
     ports += [f'{sig.name}: out std_logic_vector({width(sig) - 1} downto 0)' for sig in fsm.out_signals if pad or sig.width]
     if not ports:
@@ -178,9 +179,12 @@ def fsm_logic_gen(
     timescale: str | None = None,
     comb_logic_gen_fn=None,
     no_shreg: bool = False,
+    *,
+    _top: bool = True,
 ):
-    name = sanitize_hdl_ident(name, flavor='vhdl', reserved=hdl_unit_reserved('vhdl'))
-    fsm = sanitize_hdl_fsm(fsm, flavor='vhdl', top_name=name)
+    if _top:
+        name = sanitize_hdl_ident(name, flavor='vhdl', reserved=hdl_unit_reserved('vhdl'))
+        fsm = sanitize_hdl_fsm(fsm, flavor='vhdl', top_name=name)
     del timescale
     comb_logic_gen_fn = comb_logic_gen_fn or comb_logic_gen
 
@@ -202,22 +206,34 @@ def fsm_logic_gen(
         f'inst_{logic}: entity work.{logic} port map(model_inp=>INTERNAL_{logic}_inp, model_out=>INTERNAL_{logic}_outp);'
         for logic in fsm.logic
     ]
+    for i, (k, pm) in enumerate(fsm.sub_insts):
+        sub = fsm.submodules[k]
+        ports = [s for s in (*sub.inp_signals, *sub.out_signals) if s.width]
+        pins = ['clk=>clk'] * sub.has_clocked_regs + [f'{s.name}=>{pm[s.name]}' for s in ports]
+        instances.append(f'inst_sub{i}: entity work.{sub.name} port map({", ".join(pins)});')
     body = '\n    '.join(instances + [_conn_stmt(conn) for conn in fsm.comb_conns])
     decls = '\n    '.join(declarations)
 
-    ret = {}
+    ret: dict[str, str] = {}
+    for sub in fsm.submodules.values():
+        if sub.larp:
+            continue
+        sub_ret = fsm_logic_gen(sub, sub.name, print_latency, None, comb_logic_gen_fn, no_shreg, _top=False)
+        ret.update(sub_ret)
+
     for logic, comb in fsm.logic.items():
         ret[logic] = comb_logic_gen_fn(comb, logic, print_latency=print_latency, timescale=None)
-    if comb_logic_gen_fn is comb_logic_gen:
-        table_source = lookup_source(list(fsm.logic.values()))
+    if _top and comb_logic_gen_fn is comb_logic_gen:
+        table_source = lookup_source(_all_combs(fsm))
         if table_source:
             ret[f'{name}_tables'] = table_source
     assert name not in ret, f'FSM name {name} conflicts with generated logic name'
+    meta_comment = ''.join(f'-- {line}\n' for line in fsm.meta.splitlines()) if fsm.meta else ''
     ret[name] = f"""library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
-{_header(fsm, name, False, port_attributes)}
+{meta_comment}{_header(fsm, name, False, port_attributes)}
 
 architecture rtl of {name} is
     {decls}
@@ -260,7 +276,7 @@ def generate_io_wrapper(fsm: FSM, module_name: str, timescale: str | None = None
             assignments.append(f"{sig.name} <= (others => '0');")
 
     port_map = [f'{sig.name}=>{packed[sig.name]}' for sig in ports]
-    if fsm.clocked_regs:
+    if fsm.has_clocked_regs:
         port_map = ['clk=>clk'] + port_map
 
     decls = '\n    '.join(declarations)
