@@ -1153,10 +1153,10 @@ def test_canonicalize_fsm_invariance():
         return FSM({}, cs[::-1] if flip else cs, **kw)
 
     def _build(*, flip: bool = False, raw: bool = False) -> FSM:
-        c_add, c_aff, wm, acc, wa, wb, sa, sb = (
-            ('z_sum', 'a_lin', 'tmp', 'st', 't_wa', 't_wb', 't_sa', 't_sb')
+        c_add, c_aff, wm, acc, wa, wb, sa, sb, ya, yb = (
+            ('z_sum', 'a_lin', 'tmp', 'st', 't_wa', 't_wb', 't_sa', 't_sb', 't_ya', 't_yb')
             if flip
-            else ('c_add', 'c_aff', 'w0', 'r0', 'wa', 'wb', 'sa', 'sb')
+            else ('c_add', 'c_aff', 'w0', 'r0', 'wa', 'wb', 'sa', 'sb', 'ya', 'yb')
         )
         ai, ao = _comb_io_signals(c_add, add)
         fi, fo = _comb_io_signals(c_aff, aff)
@@ -1168,11 +1168,16 @@ def test_canonicalize_fsm_invariance():
             Conn(w, Signal(wa, False, p9, reg=False)),
             Conn(fo, r := Signal(acc, False, p9, reg=True, rst_to=(0,))),
             Conn(r, Signal(wb, False, p9, reg=False)),
-            Conn(Signal(sa, False, p9, reg=False), Signal('y0', True, p9, reg=False, mode='w')),
-            Conn(Signal(sb, False, p9, reg=False), Signal('y1', True, p9, reg=False, mode='w')),
+            Conn(Signal(ya, False, p9, reg=False), Signal('y0', True, p9, reg=False, mode='w')),
+            Conn(Signal(yb, False, p9, reg=False), Signal('y1', True, p9, reg=False, mode='w')),
         ]
-        subs = {'k0': _pipe('d', 'q', 'ra', name='stage_a'), 'k1': _pipe('in', 'out', 'rb', flip=True, meta='stage_b')}
-        insts = (('k0', {'d': wa, 'q': sa}), ('k1', {'in': wb, 'out': sb}))
+        larp_cs = (
+            Conn(Signal('b_in', True, p9, reg=False, mode='r'), Signal('qb', True, p9, reg=False, mode='w')),
+            Conn(Signal('a_in', True, p9, reg=False, mode='r'), Signal('qa', True, p9, reg=False, mode='w')),
+        )
+        ip = FSM({}, larp_cs[::-1] if flip else larp_cs, name='ext_ip', larp=True)
+        subs = {'k0': _pipe('d', 'q', 'ra', name='stage_a'), 'k1': _pipe('in', 'out', 'rb', flip=True, meta='stage_b'), 'ip': ip}
+        insts = (('k0', {'d': wa, 'q': sa}), ('k1', {'in': wb, 'out': sb}), ('ip', {'a_in': sa, 'b_in': sb, 'qa': ya, 'qb': yb}))
         if flip:
             conns, subs, insts = [conns[i] for i in (8, 7, 5, 6, 4, 3, 2, 1, 0)], dict(reversed(subs.items())), insts[::-1]
         logic = {c_aff: aff, c_add: add} if flip else {c_add: add, c_aff: aff}
@@ -1181,6 +1186,14 @@ def test_canonicalize_fsm_invariance():
     fsm_a, fsm_b, raw_a = _build(), _build(flip=True), _build(raw=True)
     assert fsm_a == fsm_b and hash(fsm_a) == hash(fsm_b) and fsm_a.to_dict() == fsm_b.to_dict()
     assert canonicalize_fsm(fsm_a) is fsm_a and fsm_a.submodules['m0'].meta == 'stage_a; stage_b'
+    assert [s.name for m in fsm_a.submodules.values() if m.larp for s in (*m.inp_signals, *m.out_signals)] == [
+        'a_in',
+        'b_in',
+        'qa',
+        'qb',
+    ]
+    with pytest.raises(AssertionError, match='LARP placeholder FSM cannot contain submodules'):
+        FSM({}, (), name='bad_larp', larp=True, submodules={'k0': _pipe('d', 'q', 'ra')})
 
     stim = {'x0': np.array([[3.0], [-4.0], [7.0]]), 'x1': np.array([[1.0], [5.0], [-2.0]])}
     ref = raw_a.run(stim, scheduled=False)

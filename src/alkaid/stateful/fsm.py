@@ -419,6 +419,7 @@ class FSM:
         raw_subs = [(k, {}) for k in subs] if sub_insts is None else sub_insts
         self.sub_insts: tuple[tuple[str, dict[str, str]], ...] = tuple((k, _bind_ports(subs[k], pm)) for k, pm in raw_subs)
         self.submodules: dict[str, FSM] = {k: subs[k] for k in dict.fromkeys(k for k, _ in self.sub_insts)}
+        assert not (self.larp and self.submodules), 'LARP placeholder FSM cannot contain submodules'
 
         for conn in conns:
             conn.src.read()

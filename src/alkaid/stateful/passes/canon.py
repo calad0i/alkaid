@@ -87,6 +87,7 @@ def _fsm_ord(f: FSM, memo: dict[FSM, tuple]) -> tuple:
 
 
 def _canon_local(fsm: FSM, rename_ports: bool, ord_memo: dict[FSM, tuple]) -> tuple[FSM, dict[str, str], _ReadyTree]:
+    rename_ports = rename_ports and not fsm.larp
     canon_subs: dict[str, FSM] = {}
     sub_pms: dict[str, dict[str, str]] = {}
     sub_metas: dict[str, str | None] = {}
@@ -99,7 +100,6 @@ def _canon_local(fsm: FSM, rename_ports: bool, ord_memo: dict[FSM, tuple]) -> tu
     sigs = fsm.signals
     comb_io = {io for t in fsm.logic for io in (f'INTERNAL_{t}_inp', f'INTERNAL_{t}_outp')}
     orig_ports = (*fsm.inp_signals, *fsm.out_signals)
-    port_pos = {s.name: i for i, s in enumerate(orig_ports)}
 
     nets = list(dict.fromkeys(n for n in (*sigs, *(t for _, pm in fsm.sub_insts for t in pm.values())) if n not in comb_io))
     logic_tags = list(fsm.logic)
@@ -113,13 +113,7 @@ def _canon_local(fsm: FSM, rename_ports: bool, ord_memo: dict[FSM, tuple]) -> tu
         if (s := sigs.get(name)) is None:
             labels.append((-1,))
             continue
-        anchor = (
-            (0, port_pos[name])
-            if (s.exposed and fsm.larp)
-            else (1, 0 if s.mode == 'r' else 1)
-            if (s.exposed and not rename_ports)
-            else (2, 0)
-        )
+        anchor = (1, 0 if s.mode == 'r' else 1) if (s.exposed and not rename_ports) else (2, 0)
         labels.append((0, anchor, name if (s.exposed and not rename_ports) else '', _sig_props(s, keep_mode=s.exposed)))
     for tag in logic_tags:
         labels.append((1, _comb_ord(fsm.logic[tag])))

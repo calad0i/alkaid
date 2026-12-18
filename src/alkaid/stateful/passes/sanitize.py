@@ -234,6 +234,8 @@ def _rename_fsm(
 
 def sanitize_hdl_fsm(fsm: FSM, flavor: str = 'vhdl', top_name: str | None = None) -> FSM:
     """Lower FSM logic and signal names to valid, collision-free HDL identifiers for ``flavor``."""
+    if fsm.larp:
+        return fsm
     from ...codegen.rtl.verilog.lookup import lookup_name, lookup_ops
 
     spec = _get_spec(flavor)
@@ -248,9 +250,11 @@ def sanitize_hdl_fsm(fsm: FSM, flavor: str = 'vhdl', top_name: str | None = None
     self_norm = norm(fsm.name)
     unit_reserved |= {self_norm, f'{self_norm}_wrapper', f'{self_norm}_tables'}
     sig_reserved |= {self_norm, f'{self_norm}_wrapper', norm(f'V{self_norm}_wrapper'), f'{self_norm}_inst'}
-    sub_taken = set(unit_reserved)
+    sub_taken = unit_reserved | {norm(s.name) for s in fsm.submodules.values() if s.larp}
     sub_names = {
-        k: sanitize_hdl_ident(sub.name, taken=sub_taken, flavor=flavor, reserved=unit_reserved, _stacklevel=3)
+        k: sub.name
+        if sub.larp
+        else sanitize_hdl_ident(sub.name, taken=sub_taken, flavor=flavor, reserved=unit_reserved, _stacklevel=3)
         for k, sub in fsm.submodules.items()
     }
     logic_reserved = unit_reserved | {norm(n) for n in sub_names.values()}
