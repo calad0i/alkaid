@@ -224,7 +224,7 @@ def _specialize_comb(comb: CombLogic, fixed: Mapping[int, float]) -> CombLogic:
 
 
 def fold_invariant_lanes(fsm: FSM) -> FSM:
-    """Fold combinational logic lanes fed by invariant signals across ``fsm`` and its submodules."""
+    """Fold combinational logic lanes fed by partial invariant signals across ``fsm`` and its submodules."""
     from ..fsm import _comb_io_signals
 
     subs = {k: fold_invariant_lanes(sub) for k, sub in fsm.submodules.items()}

@@ -262,14 +262,14 @@ def test_sliced_controls_use_packed_bit_offsets(temp_directory, flavor):
     if flavor == 'verilog':
         assert 'if (resets[4]) begin' in top
         assert 'if (controls[4]) begin' in top
-        assert 'memory[controls[6:5] * 8 +: 8] <= din[7:0];' in top
-        assert 'assign dout[7:0] = memory[controls[6:5] * 8 +: 8];' in top
+        assert 'r0[controls[6:5] * 8 +: 8] <= din[7:0];' in top
+        assert 'assign dout[7:0] = r0[controls[6:5] * 8 +: 8];' in top
     else:
         dynamic_offset = 'to_integer(unsigned(controls(6 downto 5))) * 8'
         assert "if resets(4) = '1' then" in top
         assert "if controls(4) = '1' then" in top
-        assert f'memory((({dynamic_offset}) + 7) downto ({dynamic_offset})) <= din(7 downto 0);' in top
-        assert f'dout(7 downto 0) <= memory((({dynamic_offset}) + 7) downto ({dynamic_offset}));' in top
+        assert f'r0((({dynamic_offset}) + 7) downto ({dynamic_offset})) <= din(7 downto 0);' in top
+        assert f'dout(7 downto 0) <= r0((({dynamic_offset}) + 7) downto ({dynamic_offset}));' in top
 
     data = {
         'din': np.array([0, 42, 9, 7, 0, 0], dtype=np.float64),
@@ -299,16 +299,17 @@ def test_computed_dynamic_bias_ordering_is_connection_order_independent(consumer
     )
     destination = Signal(
         'destination',
-        False,
+        True,
         ((0, 8, 0),) * 4,
         reg=False,
-        mode='rw',
+        mode='w',
         view=(0, 1),
         _dynamic_bias=(dst_index, 1),
     )
     producers = (Conn(src_index_in, src_index), Conn(dst_index_in, dst_index))
     consumer = Conn(source, destination)
     conns = (consumer, *producers) if consumer_first else (*producers, consumer)
+    assert FSM({}, (consumer, *producers)) == FSM({}, (*producers, consumer))
     emu = FSMEmu(FSM({}, conns))
     emu.buffers['src_index_in'][:] = 2
     emu.buffers['dst_index_in'][:] = 3
@@ -819,6 +820,7 @@ def test_hdl_identifier_sanitization(temp_directory, rtl_flavor):
             Conn(sout, sig_b),
             Conn(sig_b, out),
         ),
+        _optimized=True,
     )
 
     path = Path(temp_directory) / rtl_flavor / 'adversarial_names'
@@ -914,7 +916,7 @@ def test_sole_reset_ports_and_resumed_scheduled_run(temp_directory, rtl_flavor):
     y0 = Signal('y0', True, word, reg=True, rst_if=rst0, rst_to=(0,), schedule=s_out, mode='w')
     y1 = Signal('y1', True, word, reg=True, rst_if=rst1, rst_to=(0,), schedule=s_out, mode='w')
     fsm = FSM({}, (Conn(r0, y0), Conn(x, r0), Conn(r0, y1)))
-    assert [s.name for s in fsm.inp_signals] == ['rst0', 'x', 'rst1']
+    assert [s.name for s in fsm.inp_signals] == ['rst0', 'rst1', 'x']
     assert [s.name for s in fsm.fed_signals] == ['x'] and [s.name for s in fsm.reset_signals] == ['rst0', 'rst1']
 
     stim = np.array([[10.0], [-20.0], [30.0], [40.0]])
@@ -924,7 +926,7 @@ def test_sole_reset_ports_and_resumed_scheduled_run(temp_directory, rtl_flavor):
     np.testing.assert_array_equal(rtl.run(stim, steps=8, extra_steps=2, n_threads=2)['y0'], stim)
 
     for runner in (emu, rtl):
-        pred = runner.predict(stim) if runner is emu else runner.predict(stim, n_threads=1, always_return_dict=True)
+        pred = runner.predict(stim) if runner is emu else runner.predict(stim, n_threads=1, always_return_dict=True)  # type: ignore
         assert isinstance(pred, dict)
         np.testing.assert_array_equal(pred['y0'], stim)
         np.testing.assert_array_equal(pred['y1'], stim)
@@ -945,13 +947,13 @@ def test_sole_reset_ports_and_resumed_scheduled_run(temp_directory, rtl_flavor):
         runner.soft_reset()
         np.testing.assert_array_equal(runner.run([stim[:2], np.ones((2, 1))], scheduled=False)['y0'], [[0.0], [0.0]])
         runner.soft_reset()
-        both = runner.run([np.zeros((3, 1)), stim[:3], np.ones((3, 1))], scheduled=False)
+        both = runner.run([np.zeros((3, 1)), np.ones((3, 1)), stim[:3]], scheduled=False)
         np.testing.assert_array_equal(both['y0'], [[0.0], [0.0], [10.0]])
         np.testing.assert_array_equal(both['y1'], [[0.0], [0.0], [0.0]])
 
     # Dual-use reset port (also read by a Conn) stays mandatory in fed_signals.
     dual_fsm = FSM({}, (Conn(x, r0), Conn(r0, y0), Conn(rst0, Signal('e', True, ((0, 1, 0),), reg=False, mode='w'))))
-    assert dual_fsm.reset_signals == () and [s.name for s in dual_fsm.fed_signals] == ['x', 'rst0']
+    assert dual_fsm.reset_signals == () and [s.name for s in dual_fsm.fed_signals] == ['rst0', 'x']
     with pytest.raises(AssertionError, match='Missing input port rst0'):
         FSMEmu(dual_fsm).run({'x': stim})
 
@@ -1002,16 +1004,53 @@ def test_submodules_hierarchy_and_flatten(tmp_path):
     np.testing.assert_array_equal(parent.predict(stim)['y'].ravel(), [4.0, -1.0, 6.0])
 
     parent.save(tmp_path / 'hier.json.gz')
-    assert load_design(tmp_path / 'hier.json.gz') == parent
+    reloaded = load_design(tmp_path / 'hier.json.gz')
+    assert isinstance(reloaded, FSM) and reloaded == parent
+    assert [(s.name, s.meta, s.larp) for s in reloaded.submodules.values()] == [
+        ('fsm_0', '0-stage', False),
+        ('pass_ip', None, True),
+    ]
+    assert sanitize_hdl_fsm(parent, flavor='vhdl', top_name='top_hier') is parent
 
+    r_out = Signal('r_out', False, w, reg=True)
+    raw_sub = FSM(
+        {'sub0_inc': inc},
+        (
+            Conn(Signal('a-d', True, w, reg=False, mode='r'), si),
+            Conn(so, r),
+            Conn(r, r_out),
+            Conn(r_out, Signal('a-q', True, w, reg=False, mode='w')),
+        ),
+        _optimized=True,
+        name='0-stage',
+    )
+    raw_ip = FSM(
+        {},
+        (Conn(Signal('a-q', True, w, reg=False, mode='r'), Signal('b-q', True, w, reg=False, mode='w')),),
+        _optimized=True,
+        name='pass_ip',
+        larp=True,
+    )
+    raw_parent = FSM(
+        {'sub0_inc': inc},
+        (
+            Conn(x, Signal('a-d', False, w, reg=False)),
+            Conn(Signal('b-q', False, w, reg=False), pi),
+            Conn(po, Signal('sub0_r', False, w, reg=False)),
+            Conn(Signal('sub0_r', False, w, reg=False), y),
+        ),
+        _optimized=True,
+        name='hier_core',
+        submodules={'0-stage': raw_sub, 'pass_ip': raw_ip},
+    )
     with pytest.warns(UserWarning):
-        san = sanitize_hdl_fsm(parent, flavor='vhdl', top_name='top_hier')
+        san = sanitize_hdl_fsm(raw_parent, flavor='vhdl', top_name='top_hier')
     assert [(s.name, s.larp) for s in san.submodules.values()] == [('p_0_stage', False), ('pass_ip', True)]
     np.testing.assert_array_equal(san.predict(stim)['y'].ravel(), [4.0, -1.0, 6.0])
 
 
 def test_fold_invariant_lanes_and_cse():
-    from alkaid.stateful import general_optimization
+    from alkaid.stateful import canonicalize_fsm, general_optimization
     from alkaid.stateful.passes import common_subexpression_elimination, fold_invariant_lanes
 
     p6, p13 = ((0, 6, 0),), ((0, 13, 0),)
@@ -1069,14 +1108,14 @@ def test_fold_invariant_lanes_and_cse():
         conns,
         submodules={'sub_madd': FSM({'sm1': madd, 'sm2': madd}, sub_conns, name='sub_madd')},
     )
-    assert set(opt.logic) == {'m1'} and set(opt.submodules['sub_madd'].logic) == {'sm1'}
-    assert not any(
-        op.opcode == 7 for comb in (*opt.logic.values(), *opt.submodules['sub_madd'].logic.values()) for op in comb.ops
-    )
+    assert set(opt.logic) == {'c1'} and set(opt.submodules['m0'].logic) == {'c0'}
+    assert opt.submodules['m0'].name == 'fsm_0' and opt.submodules['m0'].meta == 'sub_madd'
+    assert not any(op.opcode == 7 for comb in (*opt.logic.values(), *opt.submodules['m0'].logic.values()) for op in comb.ops)
     assert general_optimization(opt) is opt
+    assert canonicalize_fsm(opt) is opt
     assert fold_invariant_lanes(opt) is opt and common_subexpression_elimination(opt) is opt
-    assert len(opt.writes_into('INTERNAL_m1_inp')) == 1
-    assert opt.reads_from('INTERNAL_m1_outp') == opt.uses('INTERNAL_m1_outp')
+    assert len(opt.writes_into('INTERNAL_c1_inp')) == 1
+    assert opt.reads_from('INTERNAL_c1_outp') == opt.uses('INTERNAL_c1_outp')
     with pytest.raises(AssertionError, match='must be present in FSM'):
         opt.replace('x', 'nonexistent')
 
@@ -1097,3 +1136,52 @@ def test_fold_invariant_lanes_and_cse():
     ref, got = raw.run(stim, scheduled=False), opt.run(stim, scheduled=False)
     for k in ref:
         np.testing.assert_array_equal(got[k], ref[k])
+
+
+def test_canonicalize_fsm_invariance():
+    from alkaid.stateful import canonicalize_fsm
+
+    p8, p9 = ((1, 8, 0),), ((1, 9, 0),)
+    add = _trace_comb([1, 1], [8, 8], [0, 0], lambda v: quantize(v[0] + v[1], 1, 9, 0))
+    aff = _trace_comb([1], [9], [0], lambda v: quantize(2 * v[0] - 1, 1, 9, 0))
+
+    def _pipe(d: str, q: str, r: str, *, flip: bool = False, **kw) -> FSM:
+        reg = Signal(r, False, p9, reg=True, rst_to=(0,))
+        cs = (Conn(Signal(d, True, p9, reg=False, mode='r'), reg), Conn(reg, Signal(q, True, p9, reg=False, mode='w')))
+        return FSM({}, cs[::-1] if flip else cs, **kw)
+
+    def _build(*, flip: bool = False, raw: bool = False) -> FSM:
+        c_add, c_aff, wm, acc, wa, wb, sa, sb = (
+            ('z_sum', 'a_lin', 'tmp', 'st', 't_wa', 't_wb', 't_sa', 't_sb')
+            if flip
+            else ('c_add', 'c_aff', 'w0', 'r0', 'wa', 'wb', 'sa', 'sb')
+        )
+        ai, ao = _comb_io_signals(c_add, add)
+        fi, fo = _comb_io_signals(c_aff, aff)
+        conns = [
+            Conn(Signal('x0', True, p8, reg=False, mode='r'), ai[0:1]),
+            Conn(Signal('x1', True, p8, reg=False, mode='r'), ai[1:2]),
+            Conn(ao, w := Signal(wm, False, p9, reg=False)),
+            Conn(w, fi),
+            Conn(w, Signal(wa, False, p9, reg=False)),
+            Conn(fo, r := Signal(acc, False, p9, reg=True, rst_to=(0,))),
+            Conn(r, Signal(wb, False, p9, reg=False)),
+            Conn(Signal(sa, False, p9, reg=False), Signal('y0', True, p9, reg=False, mode='w')),
+            Conn(Signal(sb, False, p9, reg=False), Signal('y1', True, p9, reg=False, mode='w')),
+        ]
+        subs = {'k0': _pipe('d', 'q', 'ra', name='stage_a'), 'k1': _pipe('in', 'out', 'rb', flip=True, meta='stage_b')}
+        insts = (('k0', {'d': wa, 'q': sa}), ('k1', {'in': wb, 'out': sb}))
+        if flip:
+            conns, subs, insts = [conns[i] for i in (8, 7, 5, 6, 4, 3, 2, 1, 0)], dict(reversed(subs.items())), insts[::-1]
+        logic = {c_aff: aff, c_add: add} if flip else {c_add: add, c_aff: aff}
+        return FSM(logic, tuple(conns), _optimized=raw, name='top', submodules=subs, sub_insts=insts)
+
+    fsm_a, fsm_b, raw_a = _build(), _build(flip=True), _build(raw=True)
+    assert fsm_a == fsm_b and hash(fsm_a) == hash(fsm_b) and fsm_a.to_dict() == fsm_b.to_dict()
+    assert canonicalize_fsm(fsm_a) is fsm_a and fsm_a.submodules['m0'].meta == 'stage_a; stage_b'
+
+    stim = {'x0': np.array([[3.0], [-4.0], [7.0]]), 'x1': np.array([[1.0], [5.0], [-2.0]])}
+    ref = raw_a.run(stim, scheduled=False)
+    for got in (fsm_a.run(stim, scheduled=False), fsm_b.run(stim, scheduled=False)):
+        for k, v in ref.items():
+            np.testing.assert_array_equal(got[k], v)

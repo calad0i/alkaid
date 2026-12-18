@@ -1,3 +1,4 @@
+from .canon import canonicalize_fsm
 from .const_prop import fold_invariant_lanes, propagate_constants
 from .cse import common_subexpression_elimination
 from .flatten import flatten_fsm
@@ -9,12 +10,15 @@ from .ternary import fuse_fsm_ternary
 def general_optimization(fsm):
     fsm = propagate_constants(fsm)
     fsm = fold_invariant_lanes(fsm)
-    fsm = common_subexpression_elimination(fsm)
     fsm = demote_output_regs(fsm)
+    fsm = canonicalize_fsm(fsm)
+    fsm = common_subexpression_elimination(fsm)
+    fsm = canonicalize_fsm(fsm)
     return fsm
 
 
 __all__ = [
+    'canonicalize_fsm',
     'common_subexpression_elimination',
     'demote_output_regs',
     'flatten_fsm',

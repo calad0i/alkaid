@@ -45,4 +45,5 @@ def demote_output_regs(fsm: FSM) -> FSM:
         larp=cur.larp,
         _signal_order=fsm._signals,
         sub_insts=cur.sub_insts,
+        meta=cur.meta,
     )

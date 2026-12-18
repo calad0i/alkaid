@@ -245,18 +245,15 @@ def sanitize_hdl_fsm(fsm: FSM, flavor: str = 'vhdl', top_name: str | None = None
         top_norm = norm(top_name)
         unit_reserved |= {top_norm, f'{top_norm}_wrapper', f'{top_norm}_tables'}
         sig_reserved |= {top_norm, f'{top_norm}_wrapper', norm(f'V{top_norm}_wrapper'), f'{top_norm}_inst'}
-    if fsm.name is not None:
-        self_norm = norm(fsm.name)
-        unit_reserved |= {self_norm, f'{self_norm}_wrapper', f'{self_norm}_tables'}
-        sig_reserved |= {self_norm, f'{self_norm}_wrapper', norm(f'V{self_norm}_wrapper'), f'{self_norm}_inst'}
+    self_norm = norm(fsm.name)
+    unit_reserved |= {self_norm, f'{self_norm}_wrapper', f'{self_norm}_tables'}
+    sig_reserved |= {self_norm, f'{self_norm}_wrapper', norm(f'V{self_norm}_wrapper'), f'{self_norm}_inst'}
     sub_taken = set(unit_reserved)
     sub_names = {
         k: sanitize_hdl_ident(sub.name, taken=sub_taken, flavor=flavor, reserved=unit_reserved, _stacklevel=3)
-        if sub.name is not None
-        else None
         for k, sub in fsm.submodules.items()
     }
-    logic_reserved = unit_reserved | {norm(n) for n in sub_names.values() if n is not None}
+    logic_reserved = unit_reserved | {norm(n) for n in sub_names.values()}
     sub_inst_prefix = '_sub' if flavor == 'verilog' else 'inst_sub'
     for i in range(len(fsm.sub_insts)):
         sig_reserved.add(norm(f'{sub_inst_prefix}{i}'))
@@ -282,7 +279,8 @@ def sanitize_hdl_fsm(fsm: FSM, flavor: str = 'vhdl', top_name: str | None = None
     new_subs: dict[str, FSM] = {}
     for k, sub in fsm.submodules.items():
         sub_aligned = sub
-        if (sub_name := sub_names[k]) is not None and sub_aligned.name != sub_name:
+        sub_name = sub_names[k]
+        if sub_aligned.name != sub_name:
             sub_aligned = copy(sub_aligned)
             sub_aligned.name = sub_name
         new_subs[k] = sanitize_hdl_fsm(sub_aligned, flavor=flavor, top_name=top_name)

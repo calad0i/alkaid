@@ -120,4 +120,4 @@ def flatten_fsm(fsm: FSM) -> FSM:
         for src_ref, dst_ref, en_ref, alt_ref in refs
     )
     orphans = tuple(sig for sig in signals.values() if sig.exposed)
-    return FSM(logic, conns, orphan_signals=orphans, name=fsm.name, larp=fsm.larp, _signal_order=fsm.signals)
+    return FSM(logic, conns, orphan_signals=orphans, name=fsm.name, larp=fsm.larp, _signal_order=fsm.signals, meta=fsm.meta)

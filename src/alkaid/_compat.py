@@ -94,14 +94,19 @@ def upgrade_model_data(data: Sequence, spec_version: int | None, target_version:
 
 def _upgrade_fsm_v4_to_v5(data: dict) -> dict:
     return {
-        'name': None,
-        'logic': data['logic'],
-        'conns': data['conns'],
-        'signal_order': data['signal_order'],
-        'orphan_signals': [],
-        'submodules': {},
-        'sub_insts': [],
-        'larp': False,
+        'combs': dict(data['logic']),
+        'fsms': {
+            'fsm_0': {
+                'meta': None,
+                'logic': {k: k for k in data['logic']},
+                'conns': data['conns'],
+                'signal_order': data['signal_order'],
+                'orphan_signals': [],
+                'submodules': {},
+                'sub_insts': [],
+                'larp': False,
+            }
+        },
     }
 
 

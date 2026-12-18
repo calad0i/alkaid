@@ -354,14 +354,14 @@ def _bind_ports(sub: 'FSM', pm: Mapping[str, str]) -> dict[str, str]:
 
 
 def _freeze(obj):
-    if isinstance(obj, CombLogic):
+    if isinstance(obj, (CombLogic, FSM)):
         return obj
     if hasattr(obj, 'to_dict'):
         return _freeze(obj.to_dict())
     if hasattr(obj, 'to_list'):
         return _freeze(obj.to_list())
     if isinstance(obj, dict):
-        return tuple((k, _freeze(v)) for k, v in obj.items())
+        return tuple((k, _freeze(obj[k])) for k in sorted(obj))
     if isinstance(obj, (list, tuple)):
         return tuple(_freeze(x) for x in obj)
     return obj
@@ -381,6 +381,7 @@ class FSM:
         larp: bool = False,
         _signal_order: Iterable[str] = (),
         sub_insts: Sequence[tuple[str, Mapping[str, str]]] | None = None,
+        meta: str | None = None,
     ):
         """Finite State Machine
 
@@ -396,7 +397,7 @@ class FSM:
         _optimized : bool, optional
             If conns are canonically sorted and general optimization passes are run, by default False
         name : str | None, optional
-            Name for the FSM. If larp is True, it is the primitive/macro name the FSM represents, by default None
+            Unique key / HDL module name. Respected only on top-level FSM and LARPers, always autogen'ed on submodules.
         submodules : Mapping[str, FSM] | None, optional
             Sub-FSM definitions, key->FSM, by default None
         larp : bool, optional
@@ -405,11 +406,14 @@ class FSM:
             If provided, the order of signals in .signals will follow this order first, by default ()
         sub_insts : Sequence[tuple[str, Mapping[str, str]]] | None, optional
             Sub-FSM instances as (sub_key, port_map) pairs, by default None as identity-mapped instance per submodule
+        meta : str | None, optional
+            Human-readable metadata to be emitted as HDL comment, by default None
         """
 
-        self.name: str | None = name
+        self.meta: str | None = meta
         self.larp: bool = bool(larp)
-        assert not self.larp or self.name is not None, 'LARP placeholder FSM requires a name'
+        assert not self.larp or name is not None, 'LARP placeholder FSM requires a name'
+        self.name: str = name or ('fsm_0' if _optimized else '')
         self.logic: dict[str, CombLogic] = dict(logic)
         subs = dict(submodules) if submodules is not None else {}
         raw_subs = [(k, {}) for k in subs] if sub_insts is None else sub_insts
@@ -620,6 +624,7 @@ class FSM:
             larp=self.larp,
             _signal_order=order,
             sub_insts=insts,
+            meta=self.meta,
         )
 
     @property
@@ -663,20 +668,29 @@ class FSM:
         return None
 
     def to_dict(self) -> dict:
-        return {
-            'meta': 'ALIRFSM',
-            'spec_version': FSM_SPEC_VERSION,
-            'fsm': {
-                'name': self.name,
-                'logic': dict(self.logic),
-                'conns': self.comb_conns + self.reg_conns,
-                'signal_order': list(self.signals),
-                'orphan_signals': self.orphan_signals,
-                'submodules': {k: sub.to_dict()['fsm'] for k, sub in self.submodules.items()},
-                'sub_insts': [[k, dict(pm)] for k, pm in self.sub_insts],
-                'larp': self.larp,
-            },
-        }
+        combs: dict[str, CombLogic] = {}
+        comb_keys: dict[CombLogic, str] = {}
+        fsms: dict[str, dict] = {}
+
+        def _pack(node: FSM) -> None:
+            for sub in node.submodules.values():
+                if sub.name not in fsms:
+                    _pack(sub)
+            for k, cl in node.logic.items():
+                combs[comb_keys.setdefault(cl, k)] = cl
+            fsms[node.name] = {
+                'meta': node.meta,
+                'logic': {k: comb_keys[cl] for k, cl in node.logic.items()},
+                'conns': node.comb_conns + node.reg_conns,
+                'signal_order': list(node.signals),
+                'orphan_signals': node.orphan_signals,
+                'submodules': {k: sub.name for k, sub in node.submodules.items()},
+                'sub_insts': [[k, dict(pm)] for k, pm in node.sub_insts],
+                'larp': node.larp,
+            }
+
+        _pack(self)
+        return {'meta': 'ALIRFSM', 'spec_version': FSM_SPEC_VERSION, 'fsm': {'combs': combs, 'fsms': fsms}}
 
     @staticmethod
     def upgrade_dict(dump: dict) -> dict:
@@ -698,27 +712,25 @@ class FSM:
         return {'meta': 'ALIRFSM', 'spec_version': FSM_SPEC_VERSION, 'fsm': data}
 
     @classmethod
-    def from_dict(cls, d: dict, raw: bool = False) -> 'FSM':
-        if not raw:
-            assert d['meta'] == 'ALIRFSM', 'Not an ALIR FSM'
-            d = cls.upgrade_dict(d)['fsm']
-
-        logic = {name: CombLogic.from_dict(cl, raw=True) for name, cl in d['logic'].items()}
-        conns = tuple(Conn.from_dict(c) for c in d['conns'])
-        orphan_signals = tuple(Signal.from_list(s) for s in d['orphan_signals'])
-        submodules = {k: cls.from_dict(sub, raw=True) for k, sub in d['submodules'].items()}
-        sub_insts = tuple((k, pm) for k, pm in d['sub_insts'])
-        return cls(
-            logic,
-            conns,
-            orphan_signals,
-            _optimized=True,
-            name=d['name'],
-            submodules=submodules,
-            larp=bool(d['larp']),
-            _signal_order=d['signal_order'],
-            sub_insts=sub_insts,
-        )
+    def from_dict(cls, d: dict) -> 'FSM':
+        assert d['meta'] == 'ALIRFSM', 'Not an ALIR FSM'
+        payload = cls.upgrade_dict(d)['fsm']
+        combs = {ck: CombLogic.from_dict(cl, raw=True) for ck, cl in payload['combs'].items()}
+        by_name: dict[str, FSM] = {}
+        for name, f in payload['fsms'].items():
+            by_name[name] = cls(
+                {k: combs[ck] for k, ck in f['logic'].items()},
+                tuple(Conn.from_dict(c) for c in f['conns']),
+                tuple(Signal.from_list(s) for s in f['orphan_signals']),
+                _optimized=True,
+                name=name,
+                submodules={k: by_name[sk] for k, sk in f['submodules'].items()},
+                larp=bool(f['larp']),
+                _signal_order=f['signal_order'],
+                sub_insts=tuple((k, pm) for k, pm in f['sub_insts']),
+                meta=f['meta'],
+            )
+        return next(reversed(by_name.values()))
 
     def save(self, path: str | Path, compresslevel: int = 6):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -764,22 +776,23 @@ class FSM:
         self._init_emu()
         return self._emu.predict(data)
 
+    def _key(self) -> tuple:
+        return (
+            self.name if self.larp else None,
+            self.logic,
+            self.comb_conns,
+            self.reg_conns,
+            self.orphan_signals,
+            self.submodules,
+            self.sub_insts,
+            self.larp,
+        )
+
     def __hash__(self) -> int:
-        return hash(_freeze(self.to_dict()['fsm']))
+        return hash(_freeze(self._key()))
 
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, FSM):
-            return False
-        return (
-            self.name == other.name
-            and self.logic == other.logic
-            and self.comb_conns == other.comb_conns
-            and self.reg_conns == other.reg_conns
-            and self.orphan_signals == other.orphan_signals
-            and self.submodules == other.submodules
-            and self.sub_insts == other.sub_insts
-            and self.larp == other.larp
-        )
+        return isinstance(other, FSM) and self._key() == other._key()
 
 
 class FSMEmu:
