@@ -1185,3 +1185,65 @@ def test_canonicalize_fsm_invariance():
     for got in (fsm_a.run(stim, scheduled=False), fsm_b.run(stim, scheduled=False)):
         for k, v in ref.items():
             np.testing.assert_array_equal(got[k], v)
+
+
+def test_fsm_comb_submodule_cse(tmp_path):
+    from copy import copy
+
+    from alkaid import load_design
+    from alkaid.stateful.passes import common_subexpression_elimination
+
+    p8, p10 = ((1, 8, 0),), ((1, 10, 0),)
+    aff = _trace_comb([1], [8], [0], lambda v: quantize(v[0] * 3 + 1, 1, 10, 0))
+
+    def _pipe(d: str, q: str, r: str, name: str) -> FSM:
+        reg = Signal(r, False, p10, reg=True, rst_to=(0,))
+        return FSM(
+            {},
+            (Conn(Signal(d, True, p10, reg=False, mode='r'), reg), Conn(reg, Signal(q, True, p10, reg=False, mode='w'))),
+            name=name,
+        )
+
+    ni, no = _comb_io_signals('cn', copy(aff))
+    nested = FSM(
+        {'cn': copy(aff)},
+        (
+            Conn(Signal('bx', True, p8, reg=False, mode='r'), ni),
+            Conn(no, Signal('bw', False, p10, reg=False)),
+            Conn(Signal('bq', False, p10, reg=False), Signal('by', True, p10, reg=False, mode='w')),
+        ),
+        submodules={'p': _pipe('nd', 'nq', 'nr', 'pipe_a')},
+        sub_insts=(('p', {'nd': 'bw', 'nq': 'bq'}),),
+    )
+    ai, ao = _comb_io_signals('ca', aff)
+    bi, bo = _comb_io_signals('cb', aff)
+    top = FSM(
+        {'ca': copy(aff), 'cb': copy(aff)},
+        (
+            Conn(x0 := Signal('x0', True, p8, reg=False, mode='r'), ai),
+            Conn(x0, bi),
+            Conn(ao, Signal('w0', False, p10, reg=False)),
+            Conn(bo, Signal('yc', True, p10, reg=False, mode='w')),
+            Conn(Signal('x1', True, p8, reg=False, mode='r'), Signal('bx', False, p8, reg=False)),
+            Conn(Signal('q0', False, p10, reg=False), Signal('y0', True, p10, reg=False, mode='w')),
+            Conn(Signal('q1', False, p10, reg=False), Signal('y0_dup', True, p10, reg=False, mode='w')),
+            Conn(Signal('by', False, p10, reg=False), Signal('y1', True, p10, reg=False, mode='w')),
+        ),
+        submodules={'s0': _pipe('d', 'q', 'ra', 'pipe_b'), 's1': _pipe('u', 'v', 'rb', 'pipe_b'), 'n': nested},
+        sub_insts=(('s0', {'d': 'w0', 'q': 'q0'}), ('s1', {'u': 'w0', 'v': 'q1'}), ('n', {'bx': 'bx', 'by': 'by'})),
+    )
+    assert list(top.logic) == ['c0'] and len(top.sub_insts) == 2 and common_subexpression_elimination(top) is top
+    assert list(top.to_dict()['fsm']['combs']) == ['c0'] and len(top.to_dict()['fsm']['fsms']) == 3
+
+    top.save(tmp_path / 'shared.json.gz')
+    reloaded = load_design(tmp_path / 'shared.json.gz')
+    assert isinstance(reloaded, FSM) and reloaded == top
+    for root in (top, reloaded):
+        sub_n = next(s for s in root.submodules.values() if s.submodules)
+        sub_p = next(s for s in root.submodules.values() if not s.submodules)
+        assert root.logic['c0'] is sub_n.logic['c0'] and sub_p is sub_n.submodules['m0'] and sub_p.meta == 'pipe_a; pipe_b'
+
+    got = top.run({'x0': np.array([[2.0], [-5.0], [7.0]]), 'x1': np.array([[1.0], [4.0], [-3.0]])}, scheduled=False)
+    np.testing.assert_array_equal(got['y0'].ravel(), [0.0, 7.0, -14.0])
+    np.testing.assert_array_equal(got['y0_dup'], got['y0'])
+    np.testing.assert_array_equal(got['y1'].ravel(), [0.0, 4.0, 13.0])
