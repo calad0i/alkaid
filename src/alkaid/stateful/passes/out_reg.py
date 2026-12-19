@@ -32,18 +32,17 @@ def demote_output_regs(fsm: FSM) -> FSM:
         taken.add(name.lower())
         reg = copy(orig)
         reg.name, reg.exposed, reg.schedule = name, False, None
-        cur.add_signal(reg)
         cur.replace(orig, reg, _in_place=True)
         tail.append(Conn(reg, Signal(orig.name, True, orig._precisions, reg=False, schedule=orig.schedule, mode='w')))
     return FSM(
         dict(cur.logic),
         cur.conns + tuple(tail),
-        cur.orphan_signals,
+        tuple(cur._signals.values()),
         _optimized=True,
         name=cur.name,
         submodules=subs,
         larp=cur.larp,
-        _signal_order=fsm._signals,
+        _io_order=(*fsm._inp_signal_names, *fsm._out_signal_names),
         sub_insts=cur.sub_insts,
         meta=cur.meta,
     )

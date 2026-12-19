@@ -15,7 +15,7 @@ def _sub_prefixes(fsm: FSM, parts: Sequence[FSM] | None = None) -> list[str]:
         return []
     flat_by_key = {k: flatten_fsm(sub) for k, sub in fsm.submodules.items()} if parts is None else None
     part_list = [flat_by_key[k] for k, _ in fsm.sub_insts] if flat_by_key is not None else list(parts or ())
-    taken = set(fsm.signals) | {t for _, pm in fsm.sub_insts for t in pm.values()}
+    taken = set(fsm.signals)
     used = set(fsm.logic)
     prefixes: list[str] = []
     step = 0
@@ -70,7 +70,7 @@ def flatten_fsm(fsm: FSM) -> FSM:
         logic.update((prefix + name, comb) for name, comb in part.logic.items())
         for name, sig in part.signals.items():
             target = named(name)
-            if i and name in pm and target in signals:
+            if i and name in pm:
                 if 'r' in sig.mode:
                     signals[target].read()
                 if 'w' in sig.mode:
@@ -119,5 +119,6 @@ def flatten_fsm(fsm: FSM) -> FSM:
         )
         for src_ref, dst_ref, en_ref, alt_ref in refs
     )
-    orphans = tuple(sig for sig in signals.values() if sig.exposed)
-    return FSM(logic, conns, orphan_signals=orphans, name=fsm.name, larp=fsm.larp, _signal_order=fsm.signals, meta=fsm.meta)
+    ports = tuple(sig for sig in signals.values() if sig.exposed)
+    io_order = (*fsm._inp_signal_names, *fsm._out_signal_names)
+    return FSM(logic, conns, ports, name=fsm.name, larp=fsm.larp, _io_order=io_order, meta=fsm.meta)

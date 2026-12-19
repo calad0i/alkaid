@@ -33,8 +33,6 @@ def common_subexpression_elimination(
     _pools: tuple[dict[CombLogic, CombLogic], dict[FSM, FSM]] | None = None,
 ) -> FSM:
     """Merge duplicate CombLogic/submodule evaluations and collapse equal definitions to shared pointers."""
-    from ..fsm import Signal, _comb_io_signals
-
     comb_pool, sub_pool = ({}, {}) if _pools is None else _pools
     logic = {k: comb_pool.setdefault(c, c) for k, c in fsm.logic.items()}
     subs = {
@@ -66,13 +64,15 @@ def common_subexpression_elimination(
             if (prev := seen.setdefault((comb, _input_wiring(cur, name)), name)) != name
         ]
         seen_sub: dict[tuple[str, tuple[str, ...]], int] = {}
-        sub_pairs = [
-            (i, prev_i)
-            for i, (k, pm) in enumerate(cur.sub_insts)
-            if not (sub := cur.submodules[k]).larp
-            and not any((s := cur.signals.get(pm[p.name])) is not None and s.exposed for p in sub.out_signals)
-            and (prev_i := seen_sub.setdefault((k, tuple(pm[p.name] for p in sub.inp_signals)), i)) != i
-        ]
+        sub_pairs = []
+        signals = cur.signals
+        for i, (k, pm) in enumerate(cur.sub_insts):
+            sub = cur.submodules[k]
+            if sub.larp or any(signals[pm[p.name]].exposed for p in sub.out_signals):
+                continue
+            key = (k, tuple(pm[p.name] for p in sub.inp_signals))
+            if (prev_i := seen_sub.setdefault(key, i)) != i:
+                sub_pairs.append((i, prev_i))
         if not pairs and not sub_pairs:
             break
         merged = True
@@ -87,20 +87,17 @@ def common_subexpression_elimination(
             cur.reg_conns = tuple(c for c in cur.reg_conns if c.dst.name not in drop_inps)
             for old, keep in pairs:
                 keep_out = f'INTERNAL_{keep}_outp'
-                if keep_out not in cur.signals:
-                    cur.add_signal(_comb_io_signals(keep, cur.logic[keep])[1])
                 cur.replace(f'INTERNAL_{old}_outp', keep_out, _in_place=True)
         for old_i, keep_i in sub_pairs:
             sub = cur.submodules[cur.sub_insts[old_i][0]]
             old_pm, keep_pm = cur.sub_insts[old_i][1], cur.sub_insts[keep_i][1]
             for p in sub.out_signals:
-                if keep_pm[p.name] not in cur.signals:
-                    cur.add_signal(Signal(keep_pm[p.name], False, p._precisions, reg=False))
                 cur.replace(old_pm[p.name], keep_pm[p.name], _in_place=True)
         if sub_pairs:
             drop_i = {i for i, _ in sub_pairs}
             cur.sub_insts = tuple(si for i, si in enumerate(cur.sub_insts) if i not in drop_i)
             cur.submodules = {k: cur.submodules[k] for k in dict.fromkeys(k for k, _ in cur.sub_insts)}
+            cur._set_signals(cur.conns, tuple(cur._signals.values()), (*cur._inp_signal_names, *cur._out_signal_names))
 
     if not merged:
         return cur

@@ -9,6 +9,17 @@ if TYPE_CHECKING:
     from .fsm import Conn, Signal
 
 
+def _spans(sig: Signal) -> list[tuple[int, int]]:
+    lo, hi = sig.view
+    if sig._dynamic_bias is None or hi == lo:
+        return [(lo, hi)]
+    idx, mult = sig._dynamic_bias
+    top = min((len(sig._precisions) - hi) // mult, (1 << idx.precisions[0].width) - 1)
+    if mult <= hi - lo:
+        return [(lo, hi + top * mult)]
+    return [(lo + k * mult, hi + k * mult) for k in range(top + 1)]
+
+
 def topo_check_and_sort(conns: Sequence[Conn]) -> list[Conn]:
     """Order combinational connections so that every read happens after its write.
 
@@ -49,16 +60,6 @@ def topo_check_and_sort(conns: Sequence[Conn]) -> list[Conn]:
         if d is None:
             d = dep[key] = {'w': [], 'r': [], 'node': node_level}
         return d
-
-    def _spans(sig: Signal) -> list[tuple[int, int]]:
-        lo, hi = sig.view
-        if sig._dynamic_bias is None or hi == lo:
-            return [(lo, hi)]
-        idx, mult = sig._dynamic_bias
-        top = min((len(sig._precisions) - hi) // mult, (1 << idx.precisions[0].width) - 1)
-        if mult <= hi - lo:
-            return [(lo, hi + top * mult)]
-        return [(lo + k * mult, hi + k * mult) for k in range(top + 1)]
 
     for i, conn in enumerate(conns):
         # Signal views are absolute element intervals.

@@ -11,7 +11,7 @@ import numpy as np
 from quantizers import fixed_quantize
 
 from ..types import CombLogic, JSONEncoder, Precision, _quantize
-from .ordering import topo_check_and_sort
+from .ordering import _spans, topo_check_and_sort
 from .passes import flatten_fsm, general_optimization
 
 FSM_SPEC_VERSION = 5
@@ -311,16 +311,26 @@ def _comb_io_signals(name: str, comb: CombLogic) -> tuple[Signal, Signal]:
     return sig_in, sig_out
 
 
-def _check_single_assignment(conns: Sequence[Conn]):
-    """Raise if two conns drive overlapping bits of the same signal."""
-    writes: dict[str, list[tuple[int, int, int]]] = {}
-    for i, conn in enumerate(conns):
-        lo, hi = conn.dst.view
-        writes.setdefault(conn.dst.name, []).append((lo, hi, i))
-    for name, ws in writes.items():
-        ws.sort()
+def _check_single_assignment(fsm: 'FSM') -> None:
+    """Raise on overlapping drivers or undriven wires / uninitialized registers."""
+    sigs = fsm.signals
+    writes: dict[str, list[tuple[int, int, str]]] = {}
+    for i, conn in enumerate(fsm.conns):
+        for lo, hi in _spans(conn.dst):
+            writes.setdefault(conn.dst.name, []).append((lo, hi, f'conn #{i}'))
+    for tag, comb in fsm.logic.items():
+        inp, outp = _comb_io_signals(tag, comb)
+        sigs.setdefault(inp.name, inp)
+        writes.setdefault(outp.name, []).append((0, outp.size, f'logic {tag}'))
+    for i, (k, pm) in enumerate(fsm.sub_insts):
+        for p in fsm.submodules[k].out_signals:
+            writes.setdefault(pm[p.name], []).append((0, p.size, f'sub #{i}'))
+    for name, sig in sigs.items():
+        ws = sorted(writes.get(name, []) + ([(0, sig.size, 'input')] if sig.exposed and sig.mode == 'r' else []))
         for (s0, e0, i0), (s1, e1, i1) in zip(ws, ws[1:]):
-            assert e0 <= s1, f'Double assignment on {name}[{max(s0, s1)}:{min(e0, e1)}] by conns #{i0} and #{i1}'
+            assert e0 <= s1, f'Double assignment on {name}[{max(s0, s1)}:{min(e0, e1)}] by {i0} and {i1}'
+        if not sig.reg or sig._rst_to is None:
+            assert sum(sum(sig.bitwidths[s:e]) for s, e, _ in ws) == sig.width, f'Unassigned bits on {name}'
 
 
 def _is_narrowing(src: Signal | None, dst: Signal) -> bool:
@@ -368,18 +378,31 @@ def _freeze(obj):
 
 
 class FSM:
-    """Finite state machine with combinational logic blocks, connections, and optional sub-FSMs."""
+    """Finite state machine with combinational logic blocks, connections, and optional sub-FSMs.
+
+    Notes
+    -----
+    The following invariants hold on every constructed ``FSM`` (need not be re-checked downstream):
+
+    - ``_signals`` (exposed as ``signals``) maps every signal name in sorted key order to its raw form, include conn derived ones and sub_insts exclusive nets, plus collapsed io ports. Unread internal declarations are omitted. ``_inp_signal_names`` and ``_out_signal_names`` hold the ordered boundary io port names.
+    - no signal lane has more than one driver, and every non-zero-bit lane of every wire and uninitialized register has exactly one driver. Input ports are never registers.
+    - ``comb_conns`` are topologically ordered (acyclic at interval granularity).
+    - ``submodules`` retains only keys referenced by ``sub_insts``, and each ``(key, port_map)`` in
+      ``sub_insts`` totally maps every child ``inp_signals`` and ``out_signals`` port. ``larp=True`` placeholders
+      always have defined ``name`` and no ``submodules``.
+    - Canonicalized FSMs (true except in some passes): ``name`` is a nonempty ``str`` unique per distinct ``FSM`` across the hierarchy. All ``out_signals`` are wires, all ``internal_signals`` have ``width > 0``.
+    """
 
     def __init__(
         self,
         logic: dict[str, CombLogic],
         conns: tuple[Conn, ...],
-        orphan_signals: Sequence[Signal] = (),
+        extra_signals: Sequence[Signal] = (),
         _optimized: bool = False,
         name: str | None = None,
         submodules: Mapping[str, 'FSM'] | None = None,
         larp: bool = False,
-        _signal_order: Iterable[str] = (),
+        _io_order: Iterable[str] = (),
         sub_insts: Sequence[tuple[str, Mapping[str, str]]] | None = None,
         meta: str | None = None,
     ):
@@ -392,8 +415,8 @@ class FSM:
         conns : tuple[Conn, ...]
             Wires. Special names: INTERNAL_{tag}_inp and INTERNAL_{tag}_outp are for io of combinational logic blocks.
             Ones registered in .sub_insts are connected to sub-fsms.
-        orphan_signals : Sequence[Signal], optional
-            Signals not connected to any conn. Used to define a const, etc.
+        extra_signals : Sequence[Signal], optional
+            Boundary I/O ports and non-conn signals connected to submodules.
         _optimized : bool, optional
             If conns are canonically sorted and general optimization passes are run, by default False
         name : str | None, optional
@@ -402,8 +425,8 @@ class FSM:
             Sub-FSM definitions, key->FSM, by default None
         larp : bool, optional
             If the FSM module is functionally equivalent to a the named primitive/macro (which shall emit as it), by default False
-        _signal_order : Iterable[str], optional
-            If provided, the order of signals in .signals will follow this order first, by default ()
+        _io_order : Iterable[str], optional
+            If provided, boundary I/O port names follow this order first, by default ()
         sub_insts : Sequence[tuple[str, Mapping[str, str]]] | None, optional
             Sub-FSM instances as (sub_key, port_map) pairs, by default None as identity-mapped instance per submodule
         meta : str | None, optional
@@ -421,40 +444,29 @@ class FSM:
         self.submodules: dict[str, FSM] = {k: subs[k] for k in dict.fromkeys(k for k, _ in self.sub_insts)}
         assert not (self.larp and self.submodules), 'LARP placeholder FSM cannot contain submodules'
 
-        for conn in conns:
-            conn.src.read()
-            conn.dst.write()
-            if conn.enable_if is not None:
-                conn.enable_if.read()
-            if conn.alt_src is not None:
-                conn.alt_src.read()
-
         comb_conns = tuple(conn for conn in conns if not conn.clocked)
         self.reg_conns = tuple(conn for conn in conns if conn.clocked)
-
-        self._set_signals(conns)
-        self.orphan_signals: tuple[Signal, ...] = tuple(s.raw for s in orphan_signals if s.name not in self._signals)
-
         if not _optimized:
             comb_conns = tuple(topo_check_and_sort(comb_conns))
         self.comb_conns = comb_conns
+
+        self._set_signals(conns, tuple(extra_signals), tuple(_io_order))
+        _check_single_assignment(self)
         if not _optimized:
             opt = general_optimization(self)
             if opt is not self:
                 self.__dict__.update(opt.__dict__)
-        if _signal_order:
-            self._signals = {k: self._signals[k] for k in _signal_order if k in self._signals} | self._signals
-        _check_single_assignment(self.reg_conns)
+                _check_single_assignment(self)
 
         self._has_emu = False
 
     @property
     def signals(self) -> dict[str, Signal]:
-        return self._signals | {s.name: s for s in self.orphan_signals}
+        return self._signals
 
     @property
     def inp_signals(self) -> tuple[Signal, ...]:
-        return tuple(sig for sig in self.signals.values() if sig.exposed and sig.mode == 'r')
+        return tuple(self._signals[n] for n in self._inp_signal_names)
 
     def _sole_reset_names(self) -> set[str]:
         sub_rst_ports = {k: {p.name for p in sub.reset_signals} for k, sub in self.submodules.items()}
@@ -475,15 +487,24 @@ class FSM:
 
     @property
     def out_signals(self) -> tuple[Signal, ...]:
-        return tuple(sig for sig in self.signals.values() if sig.exposed and 'w' in sig.mode)
+        return tuple(self._signals[n] for n in self._out_signal_names)
 
     @property
     def internal_signals(self) -> tuple[Signal, ...]:
-        return tuple(sorted([sig for sig in self.signals.values() if not sig.exposed], key=lambda s: (s.reg, s.name)))
+        return tuple(sorted([sig for sig in self._signals.values() if not sig.exposed], key=lambda s: (s.reg, s.name)))
 
-    def _set_signals(self, conns: Sequence[Conn]):
+    def _set_signals(
+        self, conns: tuple[Conn, ...], extra_signals: tuple[Signal, ...] = (), io_order: tuple[str, ...] = ()
+    ) -> None:
+        for conn in conns:
+            if not (conn.dst.exposed and conn.dst.mode == 'r'):
+                conn.dst.write()
+        for conn in conns:
+            for sig in (conn.src, conn.enable_if, conn.alt_src):
+                if sig is not None:
+                    sig.read()
+
         signals: dict[str, Signal] = {}
-
         seen_refs: dict[int, Signal] = {}
 
         def _add_signal(sig: Signal):
@@ -491,7 +512,7 @@ class FSM:
                 return
             seen_refs[id(sig)] = sig
             if sig.name not in signals:
-                signals[sig.name] = sig.raw
+                signals[sig.name] = copy(sig.raw)
             else:
                 cur = signals[sig.name]
                 assert (cur._precisions, cur.reg, cur.exposed, cur.rst_if, cur._rst_to) == (
@@ -503,7 +524,7 @@ class FSM:
                 ), f'Conflicting declarations for signal {sig.name!r}'
                 if 'r' in sig.mode:
                     cur.read()
-                if 'w' in sig.mode:
+                if 'w' in sig.mode and not (cur.exposed and cur.mode == 'r'):
                     cur.write()
             if sig.rst_if is not None:
                 sig.rst_if.read()
@@ -518,9 +539,33 @@ class FSM:
                 if sig is not None:
                     _add_signal(sig)
 
+        sub_bound = {n for _, pm in self.sub_insts for n in pm.values()}
+        for s in extra_signals:
+            if (s.exposed or s.name in sub_bound) and s.name not in signals:
+                _add_signal(s)
+
+        for is_read in (False, True):
+            for k, pm in self.sub_insts:
+                sub = self.submodules[k]
+                for p in sub.inp_signals if is_read else sub.out_signals:
+                    n = pm[p.name]
+                    if n not in signals:
+                        _add_signal(Signal(n, False, p._precisions, reg=False))
+                    if is_read:
+                        signals[n].read()
+                    elif not (signals[n].exposed and signals[n].mode == 'r'):
+                        signals[n].write()
+
         for sig in seen_refs.values():
             sig.mode = signals[sig.name].mode
-        self._signals = signals
+        self._signals = {n: signals[n] for n in sorted(signals)}
+        rank = {n: i for i, n in enumerate(io_order)}
+        self._inp_signal_names: list[str] = sorted(
+            (n for n, s in self._signals.items() if s.exposed and s.mode == 'r'), key=lambda n: rank.get(n, len(rank))
+        )
+        self._out_signal_names: list[str] = sorted(
+            (n for n, s in self._signals.items() if s.exposed and 'w' in s.mode), key=lambda n: rank.get(n, len(rank))
+        )
 
     @property
     def conns(self) -> tuple[Conn, ...]:
@@ -547,27 +592,14 @@ class FSM:
         seen = {id(c) for c in writes}
         return writes + tuple(c for c in self.reads_from(sig) if id(c) not in seen)
 
-    def add_signal(self, sig: Signal) -> None:
-        raw = sig.raw
-        if raw.name in self.signals:
-            cur = self.signals[raw.name]
-            assert (cur._precisions, cur.reg, cur.exposed, cur.rst_if, cur._rst_to) == (
-                raw._precisions,
-                raw.reg,
-                raw.exposed,
-                raw.rst_if,
-                raw._rst_to,
-            ), f'Conflicting declarations for signal {raw.name!r}'
-            return
-        self.orphan_signals = (*self.orphan_signals, raw)
-
     def replace(self, sig: Signal | str, new_sig: Signal | str, *, _in_place: bool = False) -> 'FSM':
+        """Replace references to ``sig`` with ``new_sig`` across connections, signals, and submodule bindings.
+        If ``new_sig`` is string, it must exists already in the FSM"""
         old = sig if isinstance(sig, str) else sig.name
         new = new_sig if isinstance(new_sig, str) else new_sig.name
         sigs = self.signals
-        assert new in sigs, f'Replacement signal {new!r} must be present in FSM'
-        in_insts = any(old in pm.values() for _, pm in self.sub_insts)
-        if (old not in sigs and not in_insts) or (old == new and isinstance(new_sig, str)):
+        assert not isinstance(new_sig, str) or new in sigs, f'Replacement signal {new!r} must be present in FSM'
+        if old not in sigs or (old == new and isinstance(new_sig, str)):
             return self
         target = sigs[new] if isinstance(new_sig, str) else new_sig.raw
 
@@ -593,37 +625,24 @@ class FSM:
             )
             for c in self.conns
         )
-        seen_orphans: dict[str, Signal] = {}
-        for s in self.orphan_signals:
-            rs = _sub(s).raw
-            seen_orphans.setdefault(rs.name, rs)
-        orphans = tuple(seen_orphans.values())
-        order = [new if k == old else k for k in self._signals]
+        extra = tuple(_sub(s) for s in self._signals.values())
+        io_order = tuple(dict.fromkeys(new if k == old else k for k in (*self._inp_signal_names, *self._out_signal_names)))
         insts = tuple((k, {p: (new if t == old else t) for p, t in pm.items()}) for k, pm in self.sub_insts)
         if _in_place:
-            for c in conns:
-                c.src.read()
-                c.dst.write()
-                if c.enable_if is not None:
-                    c.enable_if.read()
-                if c.alt_src is not None:
-                    c.alt_src.read()
             self.comb_conns = tuple(c for c in conns if not c.clocked)
             self.reg_conns = tuple(c for c in conns if c.clocked)
             self.sub_insts = insts
-            self._set_signals(conns)
-            self._signals = {k: self._signals[k] for k in order if k in self._signals} | self._signals
-            self.orphan_signals = tuple(s.raw for s in orphans if s.name not in self._signals)
+            self._set_signals(conns, extra, io_order)
             self._has_emu = False
             return self
         return FSM(
             dict(self.logic),
             conns,
-            orphans,
+            extra,
             name=self.name,
             submodules=self.submodules,
             larp=self.larp,
-            _signal_order=order,
+            _io_order=io_order,
             sub_insts=insts,
             meta=self.meta,
         )
@@ -679,12 +698,13 @@ class FSM:
                     _pack(sub)
             for k, cl in node.logic.items():
                 combs[comb_keys.setdefault(cl, k)] = cl
+            conn_sigs = {s.name for c in node.conns for s in (c.src, c.dst, c.enable_if, c.alt_src) if s is not None}
             fsms[node.name] = {
                 'meta': node.meta,
                 'logic': {k: comb_keys[cl] for k, cl in node.logic.items()},
                 'conns': node.comb_conns + node.reg_conns,
-                'signal_order': list(node.signals),
-                'orphan_signals': node.orphan_signals,
+                'signal_order': node._inp_signal_names + node._out_signal_names,
+                'extra_signals': [s for n, s in node._signals.items() if n not in conn_sigs],
                 'submodules': {k: sub.name for k, sub in node.submodules.items()},
                 'sub_insts': [[k, dict(pm)] for k, pm in node.sub_insts],
                 'larp': node.larp,
@@ -719,15 +739,16 @@ class FSM:
         combs = {ck: CombLogic.from_dict(cl, raw=True) for ck, cl in payload['combs'].items()}
         by_name: dict[str, FSM] = {}
         for name, f in payload['fsms'].items():
+            raw_extra = f.get('extra_signals', f.get('orphan_signals', ()))
             by_name[name] = cls(
                 {k: combs[ck] for k, ck in f['logic'].items()},
                 tuple(Conn.from_dict(c) for c in f['conns']),
-                tuple(Signal.from_list(s) for s in f['orphan_signals']),
+                tuple(Signal.from_list(s) for s in raw_extra),
                 _optimized=True,
                 name=name,
                 submodules={k: by_name[sk] for k, sk in f['submodules'].items()},
                 larp=bool(f['larp']),
-                _signal_order=f['signal_order'],
+                _io_order=f['signal_order'],
                 sub_insts=tuple((k, pm) for k, pm in f['sub_insts']),
                 meta=f['meta'],
             )
@@ -783,7 +804,9 @@ class FSM:
             self.logic,
             self.comb_conns,
             self.reg_conns,
-            self.orphan_signals,
+            self._signals,
+            self._inp_signal_names,
+            self._out_signal_names,
             self.submodules,
             self.sub_insts,
             self.larp,

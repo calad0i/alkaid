@@ -867,7 +867,8 @@ def test_zero_bit_const_prop_orphan_and_disjoint_io(temp_directory, rtl_flavor):
     )  # fmt: skip
     fsm = FSM({'zblk': z_comb, 'cblk': c_comb, 'add': add_comb}, conns)
     assert all(s.width > 0 for s in fsm.internal_signals)
-    assert {s.name for s in fsm.orphan_signals} == {'orphan_in', 'z_ctrl', 'z_out'}
+    conn_sigs = {s.name for c in fsm.conns for s in (c.src, c.dst, c.enable_if, c.alt_src) if s is not None}
+    assert set(fsm._inp_signal_names + fsm._out_signal_names) - conn_sigs == {'orphan_in', 'z_ctrl', 'z_out'}
     save_path = Path(temp_directory) / f'{rtl_flavor}.json.gz'
     fsm.save(save_path)
     assert FSM.load(save_path) == fsm
@@ -958,6 +959,58 @@ def test_sole_reset_ports_and_resumed_scheduled_run(temp_directory, rtl_flavor):
     assert dual_fsm.reset_signals == () and [s.name for s in dual_fsm.fed_signals] == ['rst0', 'x']
     with pytest.raises(AssertionError, match='Missing input port rst0'):
         FSMEmu(dual_fsm).run({'x': stim})
+
+
+def test_child_to_child_cosim(tmp_path, rtl_flavor):
+    def port(name, mode):
+        return Signal(name, True, ((0, 8, 0),), reg=False, mode=mode)
+
+    child = FSM({}, (Conn(port('d', 'r'), port('q', 'w')),))
+    x, y = port('x', 'r'), port('y', 'w')
+    insts = (('s', {'d': 'x', 'q': 'link'}), ('s', {'d': 'link', 'q': 'y'}))
+
+    def chain(*extra):
+        return FSM({}, (), extra_signals=(x, y, *extra), submodules={'s': child}, sub_insts=insts)
+
+    top = chain()
+    (link,) = top.internal_signals
+    assert link.width == 8 and top._inp_signal_names == ['x'] and top._out_signal_names == ['y']
+    assert list(top._signals) == sorted(top._signals)
+    assert chain(Signal('link', False, x.precisions, reg=False)) == top
+    assert 'unused' not in chain(Signal('unused', False, x.precisions)).signals
+    p_a, p_b, p_c = port('a', 'r'), port('b', 'r'), port('c', 'r')
+    f_ab = FSM({}, (), (p_c, p_b, p_a, y), _io_order=('b',), submodules={'s': child}, sub_insts=(('s', {'d': 'a', 'q': 'y'}),))
+    f_ba = FSM({}, (), (p_a, p_c, p_b, y), _io_order=('b',), submodules={'s': child}, sub_insts=(('s', {'d': 'a', 'q': 'y'}),))
+    assert f_ab._inp_signal_names == ['b', 'a', 'c'] and f_ab == f_ba
+    model = RTLModel(top, tmp_path, prj_name='chain', flavor=rtl_flavor)
+    model.compile(nproc=1)
+    data = np.array([[2.0], [173.0]])
+    np.testing.assert_array_equal(model.run({'x': data})['y'], data)
+
+
+def test_port_drivers():
+    word = ((0, 8, 0),)
+    a = Signal('a', True, word, reg=False, mode='r')
+    b = Signal('b', True, word, reg=False, mode='w')
+    child = FSM({}, (Conn(a, b),))
+    with pytest.raises(AssertionError, match='Unassigned bits on a'):
+        FSM({}, (), extra_signals=(b,), submodules={'s': child})
+    with pytest.raises(AssertionError, match='Unassigned bits on b'):
+        FSM({}, (), extra_signals=(b,))
+    with pytest.raises(AssertionError, match='Unassigned bits on r'):
+        FSM({}, (Conn(Signal('r', False, word, reg=True), b),))
+    w2 = Signal('w2', False, word * 2, reg=False)
+    with pytest.raises(AssertionError, match='Unassigned bits on w2'):
+        FSM({}, (Conn(a, w2[0:1]), Conn(w2[0:1], b)))
+    with pytest.raises(AssertionError, match='Double assignment on b'):
+        FSM({}, (Conn(a, b),), submodules={'s': child})
+    for ports in ((a,), (a, b)):
+        with pytest.raises(AssertionError, match='Double assignment on b'):
+            FSM({}, (), extra_signals=ports, submodules={'s': child, 't': child})
+    with pytest.raises(AssertionError, match='Double assignment on a'):
+        FSM({}, (), extra_signals=(a,), submodules={'s': child}, sub_insts=(('s', {'b': 'a'}),))
+    with pytest.raises(AssertionError, match='Double assignment on a'):
+        FSM({}, (Conn(Signal('c', True, word, reg=False, mode='r'), a),))
 
 
 def test_submodules_hierarchy_and_flatten(tmp_path):
@@ -1168,10 +1221,11 @@ def test_fold_invariant_lanes_and_cse():
     sub_leaf = FSM(
         {}, (Conn(Signal('si', True, p6, reg=False, mode='r'), Signal('so', True, p6, reg=False, mode='w')),), _optimized=True
     )
+    a2 = Signal('a2', True, p6, reg=False, mode='r')
     f_sub = FSM(
-        {}, (), orphan_signals=(a, b), _optimized=True, submodules={'s': sub_leaf}, sub_insts=(('s', {'si': 'u', 'so': 'b'}),)
+        {}, (), extra_signals=(a, a2, b), _optimized=True, submodules={'s': sub_leaf}, sub_insts=(('s', {'si': 'a2', 'so': 'b'}),)
     )
-    assert set(f_sub.replace('u', 'a').sub_insts[0][1].values()) == {'a', 'b'}
+    assert set(f_sub.replace('a2', 'a').sub_insts[0][1].values()) == {'a', 'b'}
 
     stim = {'x': np.array([[0.0], [3.0], [11.0], [42.0]])}
     ref, got = raw.run(stim, scheduled=False), opt.run(stim, scheduled=False)

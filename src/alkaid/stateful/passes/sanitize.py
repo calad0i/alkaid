@@ -204,13 +204,10 @@ def _rename_fsm(
     out = copy(fsm)
     out._has_emu = False
     out.logic = {logic_map.get(k, k): c for k, c in fsm.logic.items()}
-    if submodules is not None:
-        out.submodules = submodules
 
     def _move(old: str, new: str) -> None:
         sig = copy(out.signals[old])
         sig.name = new
-        out.add_signal(sig)
         out.replace(old, sig, _in_place=True)
 
     taken = set(out.signals) | set(sig_map.values())
@@ -227,8 +224,12 @@ def _rename_fsm(
             _move(old, new)
     for tmp, new in deferred:
         _move(tmp, new)
+    if submodules is not None:
+        out.submodules = submodules
     if sub_insts is not None:
+        io_order = (*out._inp_signal_names, *out._out_signal_names)
         out.sub_insts = sub_insts
+        out._set_signals(out.conns, tuple(out._signals.values()), io_order)
     return out
 
 
@@ -278,8 +279,7 @@ def sanitize_hdl_fsm(fsm: FSM, flavor: str = 'vhdl', top_name: str | None = None
                 sig_map[key] = san_key
                 sig_taken.add(norm(san_key))
 
-    all_sig_names = list(dict.fromkeys([*fsm.signals, *(t for _, pm in fsm.sub_insts for t in pm.values())]))
-    sig_map |= _sanitize_map((s for s in all_sig_names if s not in logic_io_signals), sig_taken, sig_reserved, flavor=flavor)
+    sig_map |= _sanitize_map((s for s in fsm.signals if s not in logic_io_signals), sig_taken, sig_reserved, flavor=flavor)
 
     new_subs: dict[str, FSM] = {}
     for k, sub in fsm.submodules.items():
@@ -294,7 +294,7 @@ def sanitize_hdl_fsm(fsm: FSM, flavor: str = 'vhdl', top_name: str | None = None
         (
             k,
             {
-                sp.name: sig_map.get(pm[op.name], pm[op.name])
+                sp.name: sig_map[pm[op.name]]
                 for op, sp in zip(
                     (*fsm.submodules[k].inp_signals, *fsm.submodules[k].out_signals),
                     (*new_subs[k].inp_signals, *new_subs[k].out_signals),

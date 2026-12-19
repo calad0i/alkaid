@@ -76,7 +76,8 @@ def _fsm_ord(f: FSM, memo: dict[FSM, tuple]) -> tuple:
         res = memo[f] = (
             f.larp,
             f.name if f.larp else '',
-            tuple((s.name, _sig_props(s)) for s in (*f.inp_signals, *f.out_signals, *f.orphan_signals)),
+            tuple((s.name, _sig_props(s)) for s in (*f.inp_signals, *f.out_signals)),
+            tuple((n, _sig_props(s)) for n, s in f._signals.items()),
             tuple((k, _comb_ord(c)) for k, c in f.logic.items()),
             tuple(_conn_ord(c) for c in f.comb_conns),
             tuple(_conn_ord(c) for c in f.reg_conns),
@@ -101,7 +102,7 @@ def _canon_local(fsm: FSM, rename_ports: bool, ord_memo: dict[FSM, tuple]) -> tu
     comb_io = {io for t in fsm.logic for io in (f'INTERNAL_{t}_inp', f'INTERNAL_{t}_outp')}
     orig_ports = (*fsm.inp_signals, *fsm.out_signals)
 
-    nets = list(dict.fromkeys(n for n in (*sigs, *(t for _, pm in fsm.sub_insts for t in pm.values())) if n not in comb_io))
+    nets = [n for n in sigs if n not in comb_io]
     logic_tags = list(fsm.logic)
     ep_map: dict[str, tuple[int, str]] = {name: (i, '') for i, name in enumerate(nets)}
     for i, tag in enumerate(logic_tags, len(nets)):
@@ -110,9 +111,7 @@ def _canon_local(fsm: FSM, rename_ports: bool, ord_memo: dict[FSM, tuple]) -> tu
 
     labels: list[tuple] = []
     for name in nets:
-        if (s := sigs.get(name)) is None:
-            labels.append((-1,))
-            continue
+        s = sigs[name]
         anchor = (1, 0 if s.mode == 'r' else 1) if (s.exposed and not rename_ports) else (2, 0)
         labels.append((0, anchor, name if (s.exposed and not rename_ports) else '', _sig_props(s, keep_mode=s.exposed)))
     for tag in logic_tags:
@@ -132,7 +131,7 @@ def _canon_local(fsm: FSM, rename_ports: bool, ord_memo: dict[FSM, tuple]) -> tu
 
     rels: list[tuple[tuple, tuple[int, ...]]] = []
     for name in nets:
-        if (s := sigs.get(name)) is not None and s.rst_if is not None:
+        if (s := sigs[name]).rst_if is not None:
             ns = [ep_map[name][0]]
             rels.append(((0, _ref(s.rst_if, ns)), tuple(ns)))
     for c in fsm.conns:
@@ -186,10 +185,10 @@ def _canon_local(fsm: FSM, rename_ports: bool, ord_memo: dict[FSM, tuple]) -> tu
     sorted_nets = sorted(nets, key=lambda name: cur[ep_map[name][0]])
     sig_map: dict[str, str] = {}
     for name in sorted_nets:
-        s = sigs.get(name)
-        if s is not None and s.exposed:
+        s = sigs[name]
+        if s.exposed:
             sig_map[name] = next(p_gen) if rename_ports else name
-        elif s is not None and s.reg:
+        elif s.reg:
             sig_map[name] = next(r_gen)
         else:
             sig_map[name] = next(w_gen)
@@ -238,16 +237,16 @@ def _canon_local(fsm: FSM, rename_ports: bool, ord_memo: dict[FSM, tuple]) -> tu
 
     port_map = {p.name: sig_map[p.name] for p in orig_ports}
     orig_ready: FSM | None = None
+    if rename_ports:
+        inp_names = [sig_map[n] for n in sorted_nets if (s := sigs[n]).exposed and s.mode == 'r']
+        out_names = [sig_map[n] for n in sorted_nets if (s := sigs[n]).exposed and 'w' in s.mode]
+    else:
+        inp_names = list(fsm._inp_signal_names)
+        out_names = list(fsm._out_signal_names)
     if all(sig_map[n] == n for n in sorted_nets) and sorted_logic == list(fsm.logic):
-        orig_sig_order = [
-            *(n for n in sorted_nets if n in fsm._signals),
-            *(io for t in sorted_logic for io in (f'INTERNAL_{t}_inp', f'INTERNAL_{t}_outp') if io in fsm._signals),
-        ]
-        orphans_old = {s.name: s for s in fsm.orphan_signals}
         if (
-            len(orig_sig_order) == len(fsm._signals)
-            and list(fsm._signals) == orig_sig_order
-            and tuple(orphans_old[n] for n in sorted_nets if n in orphans_old) == fsm.orphan_signals
+            fsm._inp_signal_names == inp_names
+            and fsm._out_signal_names == out_names
             and tuple(topo_check_and_sort(sorted(fsm.comb_conns, key=_conn_ord))) == fsm.comb_conns
             and tuple(sorted(fsm.reg_conns, key=_conn_ord)) == fsm.reg_conns
         ):
@@ -267,13 +266,8 @@ def _canon_local(fsm: FSM, rename_ports: bool, ord_memo: dict[FSM, tuple]) -> tu
     out.logic = {logic_map[t]: out.logic[logic_map[t]] for t in sorted_logic}
     out.comb_conns = tuple(topo_check_and_sort(sorted(out.comb_conns, key=_conn_ord)))
     out.reg_conns = tuple(sorted(out.reg_conns, key=_conn_ord))
-    sig_order = [
-        *(sig_map[n] for n in sorted_nets if n in sigs),
-        *(io for nt in out.logic for io in (f'INTERNAL_{nt}_inp', f'INTERNAL_{nt}_outp')),
-    ]
-    out._signals = {k: out._signals[k] for k in sig_order if k in out._signals} | out._signals
-    orphans_map = {s.name: s for s in out.orphan_signals}
-    out.orphan_signals = tuple(orphans_map[sig_map[n]] for n in sorted_nets if sig_map[n] in orphans_map)
+    out._inp_signal_names = inp_names
+    out._out_signal_names = out_names
     return out, port_map, ready_tree
 
 

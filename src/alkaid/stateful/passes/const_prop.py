@@ -65,7 +65,7 @@ def propagate_constants(fsm: FSM) -> FSM:
     fsm.logic = dict(fsm.logic)
     fsm.submodules = subs
     orig_comb_conns = fsm.comb_conns
-    orig_order = tuple(fsm.signals)
+    orig_io = (*fsm._inp_signal_names, *fsm._out_signal_names)
 
     for name, comb in list(fsm.logic.items()):
         if comb.inp_kifs.sum() == 0 and comb.out_kifs.sum() > 0:
@@ -79,7 +79,6 @@ def propagate_constants(fsm: FSM) -> FSM:
                 reg=True,
                 mode='r',
             )
-            fsm.add_signal(const_sig)
             fsm.replace(f'INTERNAL_{name}_outp', const_sig, _in_place=True)
 
     dropped_inp = {f'INTERNAL_{k}_inp' for k, c in list(fsm.logic.items()) if c.out_kifs.sum() == 0} | {
@@ -90,9 +89,8 @@ def propagate_constants(fsm: FSM) -> FSM:
 
     signals = fsm.signals
     memo: dict[int, Signal] = {}
-    exposed = [_strip_zero_width(sig, memo) for sig in signals.values() if sig.exposed]
-    sub_bound = [signals[t] for t in dict.fromkeys(v for _, pm in fsm.sub_insts for v in pm.values()) if t in signals]
-    roots = (*exposed, *sub_bound)
+    sub_bound = {n for _, pm in fsm.sub_insts for n in pm.values()}
+    roots = [_strip_zero_width(s, memo) for s in signals.values() if s.exposed or s.name in sub_bound]
     cur_conns = list(fsm.conns)
     taken = _referenced_names(cur_conns, roots)
     const_wires: dict[str, Signal] = {}
@@ -179,28 +177,12 @@ def propagate_constants(fsm: FSM) -> FSM:
 
     fsm.comb_conns = new_comb_conns
     fsm.reg_conns = tuple(c for c in cur_conns if c.clocked)
-    fsm._set_signals(cur_conns)
-    fsm._signals = {name: fsm._signals[name] for name in orig_order if name in fsm._signals} | fsm._signals
-
-    orphans: dict[str, Signal] = {}
-
-    def _add_orphan(sig: Signal | None):
-        if sig is None or sig.name in fsm._signals or sig.name in orphans:
-            return
-        orphans[sig.name] = sig.raw
-        _add_orphan(sig.rst_if)
-        if sig._dynamic_bias is not None:
-            _add_orphan(sig._dynamic_bias[0])
-
-    for sig in exposed:
-        _add_orphan(sig)
-
-    fsm.orphan_signals = tuple(orphans.values())
+    fsm._set_signals(fsm.conns, tuple(roots), orig_io)
     if (
         fsm.logic == orig.logic
         and fsm.comb_conns == orig.comb_conns
         and fsm.reg_conns == orig.reg_conns
-        and fsm.orphan_signals == orig.orphan_signals
+        and fsm._signals == orig._signals
         and all(subs[k] is orig.submodules[k] for k in subs)
     ):
         return orig

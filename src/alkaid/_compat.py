@@ -101,7 +101,7 @@ def _upgrade_fsm_v4_to_v5(data: dict) -> dict:
                 'logic': {k: k for k in data['logic']},
                 'conns': data['conns'],
                 'signal_order': data['signal_order'],
-                'orphan_signals': [],
+                'extra_signals': [],
                 'submodules': {},
                 'sub_insts': [],
                 'larp': False,
