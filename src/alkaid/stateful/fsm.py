@@ -511,6 +511,15 @@ class FSM:
             if id(sig) in seen_refs:
                 return
             seen_refs[id(sig)] = sig
+            if sig.rst_if is not None:
+                sig.rst_if.read()
+                _add_signal(sig.rst_if)
+                signals[sig.rst_if.name].read()
+            if sig._dynamic_bias is not None:
+                bias_sig, _ = sig._dynamic_bias
+                bias_sig.read()
+                _add_signal(bias_sig)
+                signals[bias_sig.name].read()
             if sig.name not in signals:
                 signals[sig.name] = copy(sig.raw)
             else:
@@ -526,13 +535,6 @@ class FSM:
                     cur.read()
                 if 'w' in sig.mode and not (cur.exposed and cur.mode == 'r'):
                     cur.write()
-            if sig.rst_if is not None:
-                sig.rst_if.read()
-                _add_signal(sig.rst_if)
-            if sig._dynamic_bias is not None:
-                bias_sig, _ = sig._dynamic_bias
-                bias_sig.read()
-                _add_signal(bias_sig)
 
         for conn in conns:
             for sig in conn.src, conn.dst, conn.enable_if, conn.alt_src:

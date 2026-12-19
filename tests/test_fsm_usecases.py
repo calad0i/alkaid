@@ -1355,3 +1355,106 @@ def test_fsm_comb_submodule_cse(tmp_path):
     np.testing.assert_array_equal(got['y0'].ravel(), [0.0, 7.0, -14.0])
     np.testing.assert_array_equal(got['y0_dup'], got['y0'])
     np.testing.assert_array_equal(got['y1'].ravel(), [0.0, 4.0, 13.0])
+
+
+def test_narrow_internal_signals(tmp_path, rtl_flavor):
+    from alkaid.stateful.passes import general_optimization, narrow_internal_signals
+    from alkaid.types import Precision
+
+    s0, s1 = ModuloSchedule((0,), 1), ModuloSchedule((1,), 1)
+    comb = _trace_comb(
+        [1, 0],
+        [4, 4],
+        [1, 0],
+        lambda v: FVArray(np.array([quantize(v[0] + 0.5, 0, 4, 1), quantize(v[1] * 3.0, 0, 8, 0)])),
+    )
+    sub = FSM(
+        {}, (Conn(Signal('d', True, ((0, 8, 0),), reg=False, mode='r'), Signal('q', True, ((0, 8, 0),), reg=False, mode='w')),)
+    )
+    x_precs = ((0, 6, 2), (0, 6, 2), (1, 5, 3), (1, 1, 0), (0, 2, 0), (1, 3, -2), (1, 7, 0))
+    y_precs = ((0, 4, 1), (0, 6, -4), (1, -3, 4), (0, 8, 0), (0, 8, 0), (0, 8, 0), (0, 8, 0))
+
+    def _build(*, alt: bool = False, raw: bool = False) -> FSM:
+        wp = (0, 12, 4) if alt else (1, 11, 5)
+        rp = (1, 9, 4) if alt else (0, 10, 4)
+        ep = ((0, 9, 0), (1, 8, 0)) if alt else ((1, 7, 0), (0, 8, 0))
+        sp = (1, 15, 0) if alt else (0, 16, 0)
+        cin, cout = _comb_io_signals('c', comb)
+        x = Signal('x', True, x_precs, reg=False, schedule=s0, mode='r')
+        rst = Signal('rst', True, ((0, -1, 2),), reg=False, schedule=s0, mode='r')
+        y = Signal('y', True, y_precs, reg=False, schedule=s0, mode='w')
+        yr = Signal('yr', True, ((0, 4, 1), (0, 6, -4)), reg=False, schedule=s1, mode='w')
+        rw = Signal('rw', False, ((0, -1, 2),), reg=False)
+        w = Signal('w', False, (wp,) * 6, reg=False)
+        r = Signal('r', False, (rp, rp), reg=True, rst_if=rw, rst_to=(5.75, 0.0))
+        wc = Signal('wc', False, ((0, 4, 0), (1, 3, 0)), reg=False)
+        we = Signal('we', False, ep, reg=False)
+        ws, qs = Signal('ws', False, (sp,), reg=False), Signal('qs', False, ((0, 8, 0),), reg=False)
+        conns = (
+            Conn(rst, rw),
+            Conn(x[0:6], w),
+            Conn(w[0:1], y[0:1]),
+            Conn(w[2:4], r),
+            Conn(r[0:1], cin[0:1]),
+            Conn(cout[0:1], yr[0:1]),
+            Conn(r[1:2], yr[1:2]),
+            Conn(w[4:5], y[1:2]),
+            Conn(w[5:6], y[2:3]),
+            Conn(x[6:7], wc[0:1]),
+            Conn(x[6:7], wc[1:2]),
+            Conn(wc, we),
+            Conn(we[0:1], cin[1:2]),
+            Conn(we, y[3:5]),
+            Conn(cout[1:2], y[6:7]),
+            Conn(x[6:7], ws),
+            Conn(qs, y[5:6]),
+        )
+        return FSM(
+            {'c': comb},
+            conns,
+            _optimized=raw,
+            name='narrow_top',
+            submodules={'s': sub},
+            sub_insts=(('s', {'d': 'ws', 'q': 'qs'}),),
+        )
+
+    opt, opt_alt, raw = _build(), _build(alt=True), _build(raw=True)
+    assert opt == opt_alt and narrow_internal_signals(opt) is opt and general_optimization(opt) is opt
+    assert opt.reg_bits == 7
+    assert {s.name: s.precisions for s in opt.internal_signals if not s.name.startswith('INTERNAL_')} == {
+        'w0': (Precision(False, -1, 2),),
+        'w1': (Precision(False, 4, 0), Precision(True, 3, 0)),
+        'w2': (
+            Precision(False, 4, 1),
+            Precision(False, 0, 0),
+            Precision(True, 4, 1),
+            Precision(True, 4, -4),
+            Precision(False, 0, 0),
+            Precision(False, 0, 0),
+        ),
+        'w3': (Precision(False, 8, 0),),
+        'w4': (Precision(False, 8, 0),),
+        'w5': (Precision(True, 3, 0), Precision(True, 3, 0)),
+        'r0': (Precision(False, 1, 0),),
+        'r1': (Precision(True, 4, 1), Precision(True, 4, -4)),
+    }
+
+    rng = np.random.default_rng(7)
+    x_data = np.column_stack(
+        [
+            rng.integers(0, 256, size=12) / 4.0,
+            rng.integers(0, 256, size=12) / 4.0,
+            rng.integers(-256, 256, size=12) / 8.0,
+            rng.integers(-2, 2, size=12),
+            rng.integers(0, 4, size=12),
+            rng.integers(-2, 2, size=12) * 4.0,
+            rng.integers(-128, 128, size=12),
+        ]
+    )
+    rst_data = np.array([0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0])[:, None]
+    stim = {'x': x_data, 'rst': rst_data}
+    raw_out, opt_out = _fsmemu_run(raw, stim, 12), _fsmemu_run(opt, stim, 12)
+    ref_rtl, got_rtl = _run_both(opt, stim, 'narrow_top', tmp_path / rtl_flavor, rtl_flavor)
+    for k in raw_out:
+        np.testing.assert_array_equal(opt_out[k], raw_out[k])
+        np.testing.assert_array_equal(got_rtl[k], ref_rtl[k])
