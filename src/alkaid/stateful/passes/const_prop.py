@@ -185,71 +185,126 @@ def _specialize_comb(comb: CombLogic, fixed: Mapping[int, float]) -> CombLogic:
 
 def fold_invariant_lanes(fsm: FSM) -> FSM:
     """Fold combinational logic lanes fed by partial invariant signals across ``fsm`` and its submodules."""
-    from ..fsm import _comb_io_signals
+    from ..fsm import Signal, _bind_ports, _comb_io_signals
 
-    subs = {k: fold_invariant_lanes(sub) for k, sub in fsm.submodules.items()}
-    const: dict[tuple[str, int], float] = {
-        (s.name, i): float(v)
-        for s in fsm.signals.values()
-        if s.reg and not s.exposed and not fsm.writes_into(s) and s.rst_if is None and s.rst_to is not None
-        for i, v in enumerate(s.rst_to)
-    }
+    memo: dict[tuple[int, tuple[tuple[tuple[str, int], float], ...]], tuple[FSM, dict[tuple[str, int], float]]] = {}
 
-    logic = dict(fsm.logic)
-    changed = False
-    while True:
-        prev = len(const)
-        for sig in fsm.signals.values():
-            writes = fsm.writes_into(sig)
-            if any(c.dst._dynamic_bias is not None or c.enable_if is not None for c in writes):
-                continue
-            for c in writes:
-                if c.src._dynamic_bias is not None:
+    def _fold(fsm: FSM, preset: tuple[tuple[tuple[str, int], float], ...]) -> tuple[FSM, dict[tuple[str, int], float]]:
+        if (cached := memo.get((id(fsm), preset))) is not None:
+            return cached
+
+        preset_map = dict(preset)
+        demoted = [p for p in fsm.inp_signals if p.size > 0 and all((p.name, i) in preset_map for i in range(p.size))]
+        cur = copy(fsm) if demoted else fsm
+        for p in demoted:
+            rst = tuple(preset_map[p.name, i] for i in range(p.size))
+            cur.replace(p.name, Signal(p.name, False, p.precisions, rst_to=rst, reg=True), _in_place=True)
+
+        const: dict[tuple[str, int], float] = dict(preset_map)
+        for s in cur.signals.values():
+            if s.reg and not s.exposed and 'w' not in s.mode and s.rst_if is None and s.rst_to is not None:
+                for i, v in enumerate(s.rst_to):
+                    const[s.name, i] = float(v)
+
+        logic = dict(cur.logic)
+        logic_changed = False
+        inst_subs = [cur.submodules[k] for k, _ in cur.sub_insts]
+        inst_presets: list[tuple[tuple[tuple[str, int], float], ...] | None] = [None] * len(cur.sub_insts)
+        while True:
+            prev = len(const)
+            for sig in cur.signals.values():
+                writes = cur.writes_into(sig)
+                if any(c.dst._dynamic_bias is not None or c.enable_if is not None for c in writes):
                     continue
-                for off, prec in enumerate(c.dst.precisions):
-                    lane = c.dst.view[0] + off
-                    if sum(w.dst.view[0] <= lane < w.dst.view[1] for w in writes) != 1:
+                for c in writes:
+                    if c.src._dynamic_bias is not None:
                         continue
-                    if (val := const.get((c.src.name, c.src.view[0] + off))) is None:
-                        continue
-                    qval = float(_quantize(val, *prec))
-                    if not c.clocked or (c.dst.rst_if is None and c.dst.rst_to is not None and c.dst.rst_to[off] == qval):
-                        const[sig.name, lane] = qval
+                    for off, prec in enumerate(c.dst.precisions):
+                        lane = c.dst.view[0] + off
+                        if sum(w.dst.view[0] <= lane < w.dst.view[1] for w in writes) != 1:
+                            continue
+                        if (val := const.get((c.src.name, c.src.view[0] + off))) is None:
+                            continue
+                        qval = float(_quantize(val, *prec))
+                        if not c.clocked or (c.dst.rst_if is None and c.dst.rst_to is not None and c.dst.rst_to[off] == qval):
+                            const[sig.name, lane] = qval
 
-        step_changed = False
-        for name, comb in list(logic.items()):
-            inp_name, out_name = f'INTERNAL_{name}_inp', f'INTERNAL_{name}_outp'
-            live = {op.data[0] for op in comb.ops if op.opcode == -1}
-            fixed = (
-                {i: 0.0 for i in live}
-                if not fsm.writes_into(inp_name)
-                else {i: const[inp_name, i] for i in live if (inp_name, i) in const}
-            )
-            if not fixed:
-                continue
-            spec = _specialize_comb(comb, fixed)
-            if spec != comb:
-                logic[name] = comb = spec
-                changed = step_changed = True
-            for lane, idx in enumerate(comb.out_idxs):
-                if (op := comb.ops[idx]).opcode == 5:
-                    const[out_name, lane] = float(op.data[0] * op.qint.step)
-        if not step_changed and len(const) == prev:
-            break
+            step_changed = False
+            for name, comb in list(logic.items()):
+                inp_name, out_name = f'INTERNAL_{name}_inp', f'INTERNAL_{name}_outp'
+                live = {op.data[0] for op in comb.ops if op.opcode == -1}
+                fixed = (
+                    {i: 0.0 for i in live}
+                    if not cur.writes_into(inp_name)
+                    else {i: const[inp_name, i] for i in live if (inp_name, i) in const}
+                )
+                if fixed:
+                    spec = _specialize_comb(comb, fixed)
+                    if spec != comb:
+                        logic[name] = comb = spec
+                        logic_changed = step_changed = True
+                for lane, idx in enumerate(comb.out_idxs):
+                    if idx < 0:
+                        const[out_name, lane] = 0.0
+                    elif (op := comb.ops[idx]).opcode == 5:
+                        scale = (2.0 ** comb.out_shifts[lane]) * (-1.0 if comb.out_negs[lane] else 1.0)
+                        const[out_name, lane] = float(op.data[0] * op.qint.step * scale)
 
-    if not changed:
-        if all(subs[k] is fsm.submodules[k] for k in subs):
-            return fsm
-        out = copy(fsm)
+            for idx, (k, pm) in enumerate(cur.sub_insts):
+                orig_sub = cur.submodules[k]
+                if orig_sub.larp:
+                    continue
+                sub_in_list: list[tuple[tuple[str, int], float]] = []
+                for p in orig_sub.inp_signals:
+                    for i, prec in enumerate(p.precisions):
+                        if (v := const.get((pm[p.name], i))) is not None:
+                            sub_in_list.append(((p.name, i), float(_quantize(v, *prec))))
+                sub_in = tuple(sub_in_list)
+                if sub_in == inst_presets[idx]:
+                    continue
+                inst_presets[idx] = sub_in
+                sub_opt, sub_const = _fold(orig_sub, sub_in)
+                inst_subs[idx] = sub_opt
+                for p in sub_opt.out_signals:
+                    parent_precs = cur.signals[pm[p.name]].precisions
+                    for i in range(p.size):
+                        if (v := sub_const.get((p.name, i))) is not None:
+                            const[pm[p.name], i] = float(_quantize(v, *parent_precs[i]))
+
+            if not step_changed and len(const) == prev:
+                break
+
+        subs_changed = any(s is not cur.submodules[k] for (k, _), s in zip(cur.sub_insts, inst_subs))
+        if not demoted and not logic_changed and not subs_changed:
+            memo[id(fsm), preset] = (fsm, const)
+            return fsm, const
+
+        new_subs: dict[str, FSM] = {}
+        new_insts: list[tuple[str, dict[str, str]]] = []
+        key_by_id: dict[int, str] = {}
+        for (k, pm), sub_opt in zip(cur.sub_insts, inst_subs):
+            if (new_k := key_by_id.get(id(sub_opt))) is None:
+                new_k, seq = k, 0
+                while new_k in new_subs or (new_k != k and new_k in cur.submodules):
+                    new_k, seq = f'{k}_{seq}', seq + 1
+                key_by_id[id(sub_opt)] = new_k
+                new_subs[new_k] = sub_opt
+            new_insts.append((new_k, _bind_ports(sub_opt, pm)))
+
+        out = copy(cur)
         out._has_emu = False
-        out.submodules = subs
-        return out
+        out.logic, out.submodules, out.sub_insts = dict(logic), new_subs, tuple(new_insts)
+        for name, comb in logic.items():
+            if comb != cur.logic[name]:
+                for sig in _comb_io_signals(name, comb):
+                    out.replace(sig.name, sig, _in_place=True)
+        if (
+            demoted
+            or logic_changed
+            or any(len(s.inp_signals) != len(cur.submodules[k].inp_signals) for (k, _), s in zip(cur.sub_insts, inst_subs))
+        ):
+            out = propagate_constants(out)
+        memo[id(fsm), preset] = (out, const)
+        return out, const
 
-    cur = copy(fsm)
-    cur._has_emu = False
-    cur.logic, cur.submodules = dict(logic), subs
-    for name, comb in logic.items():
-        if comb != fsm.logic[name]:
-            for sig in _comb_io_signals(name, comb):
-                cur.replace(sig.name, sig, _in_place=True)
-    return propagate_constants(cur)
+    return _fold(fsm, ())[0]

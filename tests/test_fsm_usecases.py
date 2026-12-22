@@ -1170,18 +1170,20 @@ def test_fold_invariant_lanes_and_cse():
 
     x = Signal('x', True, p6, reg=False, mode='r')
     k2, k3 = Signal('k2', False, p6, reg=True, rst_to=(2,)), Signal('k3', False, p6, reg=True, rst_to=(3,))
-    k5, k7 = Signal('k5', False, p6, reg=True, rst_to=(5,)), Signal('k7', False, p6, reg=True, rst_to=(7,))
-    sk = Signal('sk', False, p6, reg=True, rst_to=(3,))
+    k7, sk_const = Signal('k7', False, p6, reg=True, rst_to=(7,)), Signal('sk', False, p6, reg=True, rst_to=(5,))
+    sx, sk = Signal('sx', True, p6 * 2, reg=False, mode='r'), Signal('sk', True, p6, reg=False, mode='r')
+    w_sx = Signal('sx', False, p6 * 2, reg=False)
 
     sub_conns = (
-        Conn(Signal('sx', True, p6, reg=False, mode='r'), sm1_in[0:1]),
+        Conn(sx[0:1], sm1_in[0:1]),
         Conn(sk, sm1_in[1:2]),
-        Conn(sk, sm1_in[2:3]),
-        Conn(Signal('sx', True, p6, reg=False, mode='r'), sm2_in[0:1]),
+        Conn(sx[1:2], sm1_in[2:3]),
+        Conn(sx[0:1], sm2_in[0:1]),
         Conn(sk, sm2_in[1:2]),
-        Conn(sk, sm2_in[2:3]),
+        Conn(sx[1:2], sm2_in[2:3]),
         Conn(sm1_out, Signal('sq1', True, p13, reg=False, mode='w')),
         Conn(sm2_out, Signal('sq2', True, p13, reg=False, mode='w')),
+        Conn(sk, Signal('sc', True, p6, reg=False, mode='w')),
     )
     conns = (
         Conn(k2, c1_in[0:1]),
@@ -1189,14 +1191,15 @@ def test_fold_invariant_lanes_and_cse():
         Conn(c1_out, c2_in[0:1]),
         Conn(k2, c2_in[1:2]),
         Conn(x, m1_in[0:1]),
-        Conn(k5, m1_in[1:2]),
+        Conn(Signal('sc', False, p6, reg=False), m1_in[1:2]),
         Conn(c2_out, m1_in[2:3]),
         Conn(x, m2_in[0:1]),
         Conn(c1_out, m2_in[1:2]),
         Conn(k7, m2_in[2:3]),
         Conn(m1_out, Signal('y1', True, p13, reg=False, mode='w')),
         Conn(m2_out, Signal('y2', True, p13, reg=False, mode='w')),
-        Conn(x, Signal('sx', False, p6, reg=False)),
+        Conn(x, w_sx[0:1]),
+        Conn(c2_out, w_sx[1:2]),
         Conn(Signal('sq1', False, p13, reg=False), Signal('sy1', True, p13, reg=False, mode='w')),
         Conn(Signal('sq2', False, p13, reg=False), Signal('sy2', True, p13, reg=False, mode='w')),
     )
@@ -1205,22 +1208,25 @@ def test_fold_invariant_lanes_and_cse():
     raw = FSM(
         {'c1': add, 'c2': add, 'm1': madd, 'm2': madd},
         conns,
+        extra_signals=(sk_const,),
         _optimized=True,
         submodules={'sub_madd': FSM({'sm1': madd, 'sm2': madd}, sub_conns, _optimized=True, name='sub_madd')},
     )
     opt = FSM(
         {'c1': add, 'c2': add, 'm1': madd, 'm2': madd},
         conns,
+        extra_signals=(sk_const,),
         submodules={'sub_madd': FSM({'sm1': madd, 'sm2': madd}, sub_conns, name='sub_madd')},
     )
-    assert set(opt.logic) == {'c1'} and set(opt.submodules['m0'].logic) == {'c0'}
+    assert set(opt.logic) == {'c0'} and set(opt.submodules['m0'].logic) == {'c0'}
     assert opt.submodules['m0'].name == 'fsm_0' and opt.submodules['m0'].meta == 'sub_madd'
+    assert len(opt.submodules['m0'].inp_signals) == 1 and 'sk' not in opt.signals
     assert not any(op.opcode == 7 for comb in (*opt.logic.values(), *opt.submodules['m0'].logic.values()) for op in comb.ops)
     assert general_optimization(opt) is opt
     assert canonicalize_fsm(opt) is opt
     assert fold_invariant_lanes(opt) is opt and common_subexpression_elimination(opt) is opt
-    assert len(opt.writes_into('INTERNAL_c1_inp')) == 1
-    assert opt.reads_from('INTERNAL_c1_outp') == opt.uses('INTERNAL_c1_outp')
+    assert len(opt.writes_into('INTERNAL_c0_inp')) == 1
+    assert opt.reads_from('INTERNAL_c0_outp') == opt.uses('INTERNAL_c0_outp')
     with pytest.raises(AssertionError, match='must be present in FSM'):
         opt.replace('x', 'nonexistent')
 
