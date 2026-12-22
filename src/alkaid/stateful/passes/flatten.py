@@ -1,12 +1,36 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import copy
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ...types import CombLogic
     from ..fsm import FSM, Signal
+
+
+def _map_name(name: str, prefix: str, pm: Mapping[str, str]) -> str:
+    if name in pm:
+        return pm[name]
+    return f'INTERNAL_{prefix}{name.removeprefix("INTERNAL_")}' if name.startswith('INTERNAL_') else prefix + name
+
+
+def _remap(
+    sig: Signal,
+    prefix: str,
+    pm: Mapping[str, str],
+    signals: dict[str, Signal],
+    resets: dict[str, tuple[Signal, str, Mapping[str, str]]],
+) -> Signal:
+    target = _map_name(sig.name, prefix, pm)
+    if (pending := resets.pop(target, None)) is not None:
+        signals[target].rst_if = _remap(*pending, signals, resets)
+    out = signals[target][sig.view[0] : sig.view[1]]
+    out.mode = sig.mode
+    if sig._dynamic_bias is not None:
+        addr, mult = sig._dynamic_bias
+        out._dynamic_bias = (_remap(addr, prefix, pm, signals, resets), mult)
+    return out
 
 
 def _sub_prefixes(fsm: FSM, parts: Sequence[FSM] | None = None) -> list[str]:
@@ -47,29 +71,15 @@ def flatten_fsm(fsm: FSM) -> FSM:
     flat_by_key = {k: flatten_fsm(sub) for k, sub in fsm.submodules.items()}
     parts = [flat_by_key[k] for k, _ in fsm.sub_insts]
     prefixes = _sub_prefixes(fsm, parts)
-    port_maps = [pm for _, pm in fsm.sub_insts]
+    scopes: list[tuple[str, Mapping[str, str]]] = [('', {}), *zip(prefixes, (pm for _, pm in fsm.sub_insts))]
     logic: dict[str, CombLogic] = {}
     signals: dict[str, Signal] = {}
-    links: dict[str, tuple[tuple[str, int, int] | None, tuple[str, int, int, int] | None]] = {}
-    refs: list[tuple[tuple[str, int, int, str, tuple[str, int, int, int] | None] | None, ...]] = []
+    resets: dict[str, tuple[Signal, str, Mapping[str, str]]] = {}
 
-    for i, part in enumerate((fsm, *parts)):
-        prefix, pm = (prefixes[i - 1], port_maps[i - 1]) if i else ('', {})
-
-        def named(name: str, _prefix: str = prefix, _pm: dict[str, str] = pm) -> str:
-            if name in _pm:
-                return _pm[name]
-            return f'INTERNAL_{_prefix}{name.removeprefix("INTERNAL_")}' if name.startswith('INTERNAL_') else _prefix + name
-
-        def bias(sig: Signal) -> tuple[str, int, int, int] | None:
-            if sig._dynamic_bias is None:
-                return None
-            address, mult = sig._dynamic_bias
-            return (named(address.name), address.view[0], address.view[1], mult)
-
+    for i, (part, (prefix, pm)) in enumerate(zip((fsm, *parts), scopes)):
         logic.update((prefix + name, comb) for name, comb in part.logic.items())
         for name, sig in part.signals.items():
-            target = named(name)
+            target = _map_name(name, prefix, pm)
             if i and name in pm:
                 if 'r' in sig.mode:
                     signals[target].read()
@@ -82,43 +92,25 @@ def flatten_fsm(fsm: FSM) -> FSM:
             if i:
                 record.schedule = None
             record.rst_if, record._dynamic_bias = None, None
-            links[target] = (
-                None if sig.rst_if is None else (named(sig.rst_if.name), sig.rst_if.view[0], sig.rst_if.view[1]),
-                bias(sig),
-            )
-        for conn in part.comb_conns + part.reg_conns:
-            ends = (conn.src, conn.dst, conn.enable_if, conn.alt_src)
-            refs.append(
-                tuple(
-                    None if side is None else (named(side.name), side.view[0], side.view[1], side.mode, bias(side))
-                    for side in ends
+            if sig.rst_if is not None:
+                resets[target] = (sig.rst_if, prefix, pm)
+
+    for name in tuple(resets):
+        if (pending := resets.pop(name, None)) is not None:
+            signals[name].rst_if = _remap(*pending, signals, resets)
+
+    conns: list[Conn] = []
+    for part, (prefix, pm) in zip((fsm, *parts), scopes):
+        for c in part.comb_conns + part.reg_conns:
+            conns.append(
+                Conn(
+                    _remap(c.src, prefix, pm, signals, resets),
+                    _remap(c.dst, prefix, pm, signals, resets),
+                    None if c.enable_if is None else _remap(c.enable_if, prefix, pm, signals, resets),
+                    None if c.alt_src is None else _remap(c.alt_src, prefix, pm, signals, resets),
                 )
             )
 
-    for name, (rst_if, dynamic_bias) in links.items():
-        if rst_if is not None:
-            rst, lo, hi = rst_if
-            signals[name].rst_if = signals[rst][lo:hi]
-        if dynamic_bias is not None:
-            address, lo, hi, mult = dynamic_bias
-            signals[name]._dynamic_bias = (signals[address][lo:hi], mult)
-
-    def _resolve(ref: tuple[str, int, int, str, tuple[str, int, int, int] | None]) -> Signal:
-        name, lo, hi, mode, dyn = ref
-        sig = signals[name][lo:hi]
-        sig.mode = mode
-        sig._dynamic_bias = None if dyn is None else (signals[dyn[0]][dyn[1] : dyn[2]], dyn[3])
-        return sig
-
-    conns = tuple(
-        Conn(
-            _resolve(src_ref),  # type: ignore
-            _resolve(dst_ref),  # type: ignore
-            None if en_ref is None else _resolve(en_ref),
-            None if alt_ref is None else _resolve(alt_ref),
-        )
-        for src_ref, dst_ref, en_ref, alt_ref in refs
-    )
     ports = tuple(sig for sig in signals.values() if sig.exposed)
     io_order = (*fsm._inp_signal_names, *fsm._out_signal_names)
-    return FSM(logic, conns, ports, name=fsm.name, larp=fsm.larp, _io_order=io_order, meta=fsm.meta)
+    return FSM(logic, tuple(conns), ports, name=fsm.name, larp=fsm.larp, _io_order=io_order, meta=fsm.meta)

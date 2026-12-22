@@ -1067,13 +1067,18 @@ def test_submodules_hierarchy_and_flatten(tmp_path):
     ]
     assert sanitize_hdl_fsm(parent, flavor='vhdl', top_name='top_hier') is parent
 
+    sel = Signal('sel', False, ((0, 1, 0),), rst_to=(1,))
+    z_rst = Signal('z_rst', False, ((0, 1, 0),) * 2, rst_if=rst, rst_to=(1, 0))
+    z_rst_dyn = Signal('z_rst', False, z_rst.precisions, rst_if=rst, rst_to=(1, 0), view=(0, 1), _dynamic_bias=(sel, 1))
+    r_dyn = Signal('r', False, w, rst_if=z_rst_dyn, rst_to=(0,))
     r_out = Signal('r_out', False, w, reg=True)
     raw_sub = FSM(
         {'sub0_inc': inc},
         (
             Conn(Signal('a-d', True, w, reg=False, mode='r'), si),
-            Conn(so, r),
-            Conn(r, r_out),
+            Conn(so, r_dyn),
+            Conn(r_dyn, r_out),
+            Conn(z_rst_dyn, z_rst[1:2]),
             Conn(r_out, Signal('a-q', True, w, reg=False, mode='w')),
         ),
         _optimized=True,
