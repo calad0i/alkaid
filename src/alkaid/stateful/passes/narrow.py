@@ -61,8 +61,15 @@ def _demand(fsm: FSM, name: str, up: dict[str, np.ndarray]) -> np.ndarray:
         return cached
     up[name] = res = np.broadcast_to(_EMPTY, (3, len(fsm._signals[name]._precisions))).copy()
     for s in fsm._signals.values():
-        if s.rst_if is not None and s.rst_if.name == name:
-            _acc(res, s.rst_if, _to_up(s.rst_if.kif))
+        if (rst := s.rst_if) is not None:
+            if rst.name == name:
+                _acc(res, rst, _to_up(rst.kif))
+            elif (
+                rst._dynamic_bias is not None
+                and rst._dynamic_bias[0].name == name
+                and (bw := (len(_spans(rst)) - 1).bit_length()) > 0
+            ):
+                _acc(res, rst._dynamic_bias[0], np.array([[0], [bw], [0]], dtype=np.int64))
     for c in reversed(fsm.reads_from(name)):
         if c.enable_if is not None and c.enable_if.name == name:
             _acc(res, c.enable_if, _to_up(c.enable_if.kif))
@@ -120,6 +127,10 @@ def narrow_internal_signals(fsm: FSM) -> FSM:
             if p.width > 0 and not sigs[n := pm[p.name]].exposed:
                 up[n], down[n] = _to_up(p.kif), _to_dn(p.kif)
 
+    dyn_views = {s.rst_if for s in sigs.values() if s.rst_if is not None and s.rst_if._dynamic_bias is not None}
+    for c in fsm.conns:
+        dyn_views.update(s for s in (c.src, c.dst, c.enable_if, c.alt_src) if s is not None and s._dynamic_bias is not None)
+
     new_precs: dict[str, tuple[Precision, ...]] = {}
     has_zero = False
     for n, sig in sigs.items():
@@ -129,14 +140,13 @@ def narrow_internal_signals(fsm: FSM) -> FSM:
         prov, (k1, hi, f1) = _provide(fsm, n, down, up), _demand(fsm, n, up)
         k = np.where(hi > prov[0] + prov[1], prov[0], prov[0] | k1)
         w = _wrap(prov, np.array([k, hi - k, f1], dtype=np.int64))
-        for c in fsm.uses(n):
-            for s in (c.src, c.dst, c.enable_if, c.alt_src):
-                if s is not None and s.name == n and s._dynamic_bias is not None:
-                    i0, step = s.view[0], s._dynamic_bias[1]
-                    idx = np.arange(w.shape[1] - i0) % step
-                    joined = np.broadcast_to(_EMPTY, (3, step)).copy()
-                    np.maximum.at(joined.T, idx, w[:, i0:].T)
-                    w[:, i0:] = joined[:, idx]
+        for s in dyn_views:
+            if s.name == n:
+                i0, step = s.view[0], s._dynamic_bias[1]  # type: ignore[index]
+                idx = np.arange(w.shape[1] - i0) % step
+                joined = np.broadcast_to(_EMPTY, (3, step)).copy()
+                np.maximum.at(joined.T, idx, w[:, i0:].T)
+                w[:, i0:] = joined[:, idx]
         kif = np.where(w.sum(0) > 0, w, 0)
         if kif.sum() == 0 and np.all(prov.sum(0) <= 0):
             kif = np.where((hi + f1 > 0) & (old_kif.sum(0) == 1), old_kif, 0)

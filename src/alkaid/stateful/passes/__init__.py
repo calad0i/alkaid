@@ -1,6 +1,7 @@
 from .canon import canonicalize_fsm
 from .const_prop import fold_invariant_lanes, propagate_constants
 from .cse import common_subexpression_elimination
+from .dyn_bias import unnest_dynamic_bias
 from .flatten import flatten_fsm
 from .narrow import narrow_internal_signals
 from .out_reg import demote_output_regs
@@ -9,6 +10,7 @@ from .ternary import fuse_fsm_ternary
 
 
 def general_optimization(fsm):
+    fsm = unnest_dynamic_bias(fsm)
     fsm = propagate_constants(fsm)
     fsm = fold_invariant_lanes(fsm)
     fsm = demote_output_regs(fsm)
@@ -32,4 +34,5 @@ __all__ = [
     'propagate_constants',
     'sanitize_hdl_fsm',
     'sanitize_hdl_ident',
+    'unnest_dynamic_bias',
 ]

@@ -8,7 +8,7 @@ import pytest
 from alkaid.codegen import RTLModel
 from alkaid.stateful import FSM, Conn, ModuloSchedule, Signal
 from alkaid.stateful.fsm import FSMEmu, _comb_io_signals
-from alkaid.stateful.passes import demote_output_regs
+from alkaid.stateful.passes import demote_output_regs, unnest_dynamic_bias
 from alkaid.trace import FVArray, trace
 from alkaid.trace.ops import quantize
 from alkaid.trace.passes import optimize
@@ -412,17 +412,21 @@ def test_fsm_wire_dynamic_span_bounds(reader_first: bool):
     stim = {'x': np.array([[5.0], [9.0]]), 'i': np.ones((2, 1))}
     np.testing.assert_array_equal(FSM({}, conns).run(stim, scheduled=False)['y'].ravel(), [5.0, 9.0])
 
-    # 1-bit index on 4-lane wire: [0:1]+i reaches [0:2], disjoint from [2:3]+i reaching [2:4].
+    # 1-bit index on 4-lane wire: [0:1]+i reaches [0:2], disjoint from [2:3]+w_dyn reaching [2:4].
     v_lo_w = Signal('v', False, lane * 4, reg=False, view=(0, 1), _dynamic_bias=(idx, 1))
     v_lo_r = Signal('v', False, lane * 4, reg=False, view=(0, 1), _dynamic_bias=(idx, 1))
-    v_hi_w = Signal('v', False, lane * 4, reg=False, view=(2, 3), _dynamic_bias=(idx, 1))
+    v_hi_w = Signal('v', False, lane * 4, reg=False, view=(2, 3), _dynamic_bias=(w_dyn, 1))
     v_top = Signal('v', False, lane * 4, reg=False, view=(3, 4))
     disjoint = (
-        (Conn(v_top, y), Conn(v_lo_r, v_hi_w), Conn(x, v_lo_w))
+        (Conn(v_top, y), Conn(v_lo_r, v_hi_w), Conn(x, v_lo_w), Conn(idx, w_dyn))
         if reader_first
-        else (Conn(x, v_lo_w), Conn(v_lo_r, v_hi_w), Conn(v_top, y))
+        else (Conn(idx, w_dyn), Conn(x, v_lo_w), Conn(v_lo_r, v_hi_w), Conn(v_top, y))
     )
+    raw_disjoint = FSM({}, disjoint, _optimized=True)
+    assert 'w_idx' in unnest_dynamic_bias(raw_disjoint).signals
     np.testing.assert_array_equal(FSM({}, disjoint).run(stim, scheduled=False)['y'].ravel(), [5.0, 9.0])
+    if not reader_first:
+        np.testing.assert_array_equal(raw_disjoint.run(stim, scheduled=False)['y'].ravel(), [5.0, 9.0])
 
     # Stride-2 (mult > hi - lo) non-coalesced spans: even lanes {0, 2} and odd lanes {1, 3} are disjoint.
     s_even = Signal('s', False, lane * 4, reg=False, view=(0, 1), _dynamic_bias=(idx, 2))
@@ -436,6 +440,8 @@ def test_fsm_wire_dynamic_span_bounds(reader_first: bool):
 
     with pytest.raises(ValueError, match=r'^Combinational self-loop on w \(conn #0\)$'):
         FSM({}, (Conn(w_hi, w_dyn),))
+    with pytest.raises(ValueError, match='Combinational loop'):
+        FSM({}, (Conn(v_top, w_hi), Conn(x, v_hi_w)))
     with pytest.raises(ValueError, match=r'^Double assignment on w\[1:2\] by conns #0 and #1$'):
         FSM({}, (Conn(x, w_dyn), Conn(x, w_hi)))
 
@@ -1218,15 +1224,49 @@ def test_fold_invariant_lanes_and_cse():
     with pytest.raises(AssertionError, match='must be present in FSM'):
         opt.replace('x', 'nonexistent')
 
-    a, b = Signal('a', True, p6, reg=False, mode='r'), Signal('b', True, p6, reg=False, mode='w')
-    w_shared = Signal('w', False, p6, reg=False)
-    f_shared = FSM({}, (Conn(a, w_shared), Conn(w_shared, b)), _optimized=True)
-    f_inline = FSM({}, (Conn(a, Signal('w', False, p6, reg=False)), Conn(Signal('w', False, p6, reg=False), b)), _optimized=True)
-    assert f_shared == f_inline and hash(f_shared) == hash(f_inline)
-    sub_leaf = FSM(
-        {}, (Conn(Signal('si', True, p6, reg=False, mode='r'), Signal('so', True, p6, reg=False, mode='w')),), _optimized=True
+    a, a2, b = (
+        Signal('a', True, p6 * 2, reg=False, mode='r'),
+        Signal('a2', True, p6 * 2, reg=False, mode='r'),
+        Signal('b', True, p6 * 2, reg=False, mode='w'),
     )
-    a2 = Signal('a2', True, p6, reg=False, mode='r')
+    w_shared = Signal('w', False, p6 * 2, reg=False)
+    f_shared = FSM(
+        {}, (Conn(a, w_shared), Conn(w_shared[0:1], b[0:1]), Conn(a[1:2], b[1:2])), extra_signals=(a2,), _optimized=True
+    )
+    f_inline = FSM(
+        {},
+        (
+            Conn(a, Signal('w', False, p6 * 2, reg=False)),
+            Conn(Signal('w', False, p6 * 2, reg=False)[0:1], b[0:1]),
+            Conn(a[1:2], b[1:2]),
+        ),
+        extra_signals=(a2,),
+        _optimized=True,
+    )
+    assert f_shared == f_inline and hash(f_shared) == hash(f_inline)
+    a_pat = Signal('a', True, p6 * 2, reg=False)
+    with pytest.raises(AssertionError, match='exact_match=True'):
+        f_shared.replace(a_pat[1:2], a2[0:1], exact_match=False)
+    for got, exp in (
+        (
+            f_shared.replace(a_pat[1:2], a2[0:1]),
+            {('w0', (0, 2)): ('a', (0, 2)), ('b', (0, 1)): ('w0', (0, 1)), ('b', (1, 2)): ('a2', (0, 1))},
+        ),
+        (
+            f_shared.replace(a_pat, a2, exact_match=True),
+            {('w0', (0, 2)): ('a2', (0, 2)), ('b', (0, 1)): ('w0', (0, 1)), ('b', (1, 2)): ('a', (1, 2))},
+        ),
+        (
+            f_shared.replace(a_pat, a2),
+            {('w0', (0, 2)): ('a2', (0, 2)), ('b', (0, 1)): ('w0', (0, 1)), ('b', (1, 2)): ('a2', (1, 2))},
+        ),
+    ):
+        assert {(c.dst.name, c.dst.view): (c.src.name, c.src.view) for c in got.conns} == exp
+    sub_leaf = FSM(
+        {},
+        (Conn(Signal('si', True, p6 * 2, reg=False, mode='r'), Signal('so', True, p6 * 2, reg=False, mode='w')),),
+        _optimized=True,
+    )
     f_sub = FSM(
         {}, (), extra_signals=(a, a2, b), _optimized=True, submodules={'s': sub_leaf}, sub_insts=(('s', {'si': 'a2', 'so': 'b'}),)
     )
@@ -1384,19 +1424,28 @@ def test_narrow_internal_signals(tmp_path, rtl_flavor):
         rp = (1, 9, 4) if alt else (0, 10, 4)
         ep = ((0, 9, 0), (1, 8, 0)) if alt else ((1, 7, 0), (0, 8, 0))
         sp = (1, 15, 0) if alt else (0, 16, 0)
+        ip = (0, 10, 0) if alt else (0, 8, 0)
         cin, cout = _comb_io_signals('c', comb)
         x = Signal('x', True, x_precs, reg=False, schedule=s0, mode='r')
         rst = Signal('rst', True, ((0, -1, 2),), reg=False, schedule=s0, mode='r')
         y = Signal('y', True, y_precs, reg=False, schedule=s0, mode='w')
         yr = Signal('yr', True, ((0, 4, 1), (0, 6, -4)), reg=False, schedule=s1, mode='w')
-        rw = Signal('rw', False, ((0, -1, 2),), reg=False)
+        rk = Signal('rk', False, (ip,), reg=False)
+        ri = Signal('ri', False, (ip,) * 2, reg=False)
+        ri_dyn = Signal('ri', False, (ip,) * 2, reg=False, view=(0, 1), _dynamic_bias=(rk, 1))
+        rw = Signal('rw', False, ((0, -1, 2),) * 2, reg=False)
+        rw_dyn = Signal('rw', False, ((0, -1, 2),) * 2, reg=False, view=(0, 1), _dynamic_bias=(ri_dyn, 1))
         w = Signal('w', False, (wp,) * 6, reg=False)
-        r = Signal('r', False, (rp, rp), reg=True, rst_if=rw, rst_to=(5.75, 0.0))
+        r = Signal('r', False, (rp, rp), reg=True, rst_if=rw_dyn, rst_to=(5.75, 0.0))
         wc = Signal('wc', False, ((0, 4, 0), (1, 3, 0)), reg=False)
         we = Signal('we', False, ep, reg=False)
         ws, qs = Signal('ws', False, (sp,), reg=False), Signal('qs', False, ((0, 8, 0),), reg=False)
         conns = (
-            Conn(rst, rw),
+            Conn(rst, rw[0:1]),
+            Conn(x[4:5], rw[1:2]),
+            Conn(x[4:5], ri[0:1]),
+            Conn(x[1:2], ri[1:2]),
+            Conn(x[4:5], rk),
             Conn(x[0:6], w),
             Conn(w[0:1], y[0:1]),
             Conn(w[2:4], r),
@@ -1427,9 +1476,12 @@ def test_narrow_internal_signals(tmp_path, rtl_flavor):
     assert opt == opt_alt and narrow_internal_signals(opt) is opt and general_optimization(opt) is opt
     assert opt.reg_bits == 7
     assert {s.name: s.precisions for s in opt.internal_signals if not s.name.startswith('INTERNAL_')} == {
-        'w0': (Precision(False, -1, 2),),
-        'w1': (Precision(False, 4, 0), Precision(True, 3, 0)),
-        'w2': (
+        'w0': (Precision(False, -1, 2), Precision(False, -1, 2)),
+        'w1': (Precision(False, 1, 0),),
+        'w2': (Precision(False, 1, 0),),
+        'w3': (Precision(False, 1, 0), Precision(False, 1, 0)),
+        'w4': (Precision(False, 4, 0), Precision(True, 3, 0)),
+        'w5': (
             Precision(False, 4, 1),
             Precision(False, 0, 0),
             Precision(True, 4, 1),
@@ -1437,9 +1489,9 @@ def test_narrow_internal_signals(tmp_path, rtl_flavor):
             Precision(False, 0, 0),
             Precision(False, 0, 0),
         ),
-        'w3': (Precision(False, 8, 0),),
-        'w4': (Precision(False, 8, 0),),
-        'w5': (Precision(True, 3, 0), Precision(True, 3, 0)),
+        'w6': (Precision(False, 8, 0),),
+        'w7': (Precision(False, 8, 0),),
+        'w8': (Precision(True, 3, 0), Precision(True, 3, 0)),
         'r0': (Precision(False, 1, 0),),
         'r1': (Precision(True, 4, 1), Precision(True, 4, -4)),
     }
@@ -1448,14 +1500,16 @@ def test_narrow_internal_signals(tmp_path, rtl_flavor):
     x_data = np.column_stack(
         [
             rng.integers(0, 256, size=12) / 4.0,
-            rng.integers(0, 256, size=12) / 4.0,
+            rng.integers(0, 2, size=12),
             rng.integers(-256, 256, size=12) / 8.0,
             rng.integers(-2, 2, size=12),
-            rng.integers(0, 4, size=12),
+            rng.integers(0, 2, size=12),
             rng.integers(-2, 2, size=12) * 4.0,
             rng.integers(-128, 128, size=12),
         ]
     )
+    x_data[2, 4], x_data[2, 1] = 1.0, 0.0
+    x_data[3, 4], x_data[3, 1] = 1.0, 0.0
     rst_data = np.array([0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0])[:, None]
     stim = {'x': x_data, 'rst': rst_data}
     raw_out, opt_out = _fsmemu_run(raw, stim, 12), _fsmemu_run(opt, stim, 12)

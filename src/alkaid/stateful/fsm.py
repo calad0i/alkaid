@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from functools import cached_property
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from quantizers import fixed_quantize
@@ -174,10 +175,26 @@ class Signal:
         r.__dict__.pop('kif', None)
         return r
 
+    def _key(self) -> tuple:
+        return (
+            self.name,
+            self.exposed,
+            self._precisions,
+            self.rst_if,
+            self._rst_to,
+            self.reg,
+            self.schedule,
+            self.mode,
+            self._view,
+            self.attrs,
+            self._dynamic_bias,
+        )
+
+    def __hash__(self) -> int:
+        return hash(self._key())
+
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, Signal):
-            return False
-        return {k: v for k, v in self.__dict__.items() if k != 'kif'} == {k: v for k, v in other.__dict__.items() if k != 'kif'}
+        return isinstance(other, Signal) and self._key() == other._key()
 
     @property
     def size(self) -> int:
@@ -377,6 +394,16 @@ def _freeze(obj):
     if isinstance(obj, (list, tuple)):
         return tuple(_freeze(x) for x in obj)
     return obj
+
+
+def _sync_mode(sig: Signal, sigs: Mapping[str, Signal]) -> Signal:
+    if sig.name not in sigs:
+        return sig
+    out = copy(sig)
+    out.mode = sigs[sig.name].mode
+    out.rst_if = _sync_mode(sig.rst_if, sigs) if sig.rst_if is not None else None
+    out._dynamic_bias = (_sync_mode(sig._dynamic_bias[0], sigs), sig._dynamic_bias[1]) if sig._dynamic_bias is not None else None
+    return out
 
 
 class FSM:
@@ -596,42 +623,78 @@ class FSM:
         seen = {id(c) for c in writes}
         return writes + tuple(c for c in self.reads_from(sig) if id(c) not in seen)
 
-    def replace(self, sig: Signal | str, new_sig: Signal | str, *, _in_place: bool = False) -> 'FSM':
-        """Replace references to ``sig`` with ``new_sig`` across connections, signals, and submodule bindings.
-        If ``new_sig`` is string, it must exists already in the FSM"""
+    def replace(
+        self,
+        sig: Signal | str,
+        new_sig: Signal | str,
+        *,
+        side: Literal['src', 'dst'] | None = None,
+        exact_match: bool | None = None,
+        _in_place: bool = False,
+    ) -> 'FSM':
+        """Replace ``sig`` with ``new_sig``, optionally restricted by ``side`` and ``exact_match``.
+        Viewed ``sig`` (sliced or dynamically biased) forces ``exact_match=True``; raw/name ``sig`` defaults to ``False``."""
         old = sig if isinstance(sig, str) else sig.name
         new = new_sig if isinstance(new_sig, str) else new_sig.name
         sigs = self.signals
         assert not isinstance(new_sig, str) or new in sigs, f'Replacement signal {new!r} must be present in FSM'
-        if old not in sigs or (old == new and isinstance(new_sig, str)):
+        is_view = isinstance(sig, Signal) and sig is not sig.raw
+        assert not (is_view and exact_match is False), 'Viewed signal replacement requires exact_match=True'
+        exact = True if is_view else bool(exact_match)
+        if old not in sigs or (old == new and isinstance(new_sig, str) and not is_view):
             return self
-        target = sigs[new] if isinstance(new_sig, str) else new_sig.raw
+        pat = sigs[old] if isinstance(sig, str) else _sync_mode(sig, sigs)
+        rep = sigs[new] if isinstance(new_sig, str) else new_sig
+        if exact:
+            assert rep.size == pat.size, f'Exact replacement size {rep.size} must match target size {pat.size}'
+        else:
+            assert rep is rep.raw and rep.size == sigs[old].size, 'Whole-signal replacement requires a same-size raw signal'
 
-        def _sub(s: Signal) -> Signal:
-            rst = _sub(s.rst_if) if s.rst_if is not None else None
-            dyn = None if s._dynamic_bias is None else (_sub(s._dynamic_bias[0]), s._dynamic_bias[1])
-            if s.name == old:
-                out = target[s.view[0] : s.view[1]]
+        def _sub(orig: Signal, role: str = '') -> Signal:
+            rst = _sub(orig.rst_if, 'src') if orig.rst_if is not None else None
+            dyn = None if orig._dynamic_bias is None else (_sub(orig._dynamic_bias[0], 'src'), orig._dynamic_bias[1])
+            if (orig == pat if exact else orig.name == old) and (side is None or role == side):
+                if exact:
+                    return copy(rep)
+                out = rep[orig.view[0] : orig.view[1]]
                 out._dynamic_bias = dyn
                 return out
-            if rst is not s.rst_if or (dyn is not None and dyn[0] is not s._dynamic_bias[0]):  # type: ignore[index]
-                out = copy(s)
+            if rst is not orig.rst_if or (dyn is not None and dyn[0] is not orig._dynamic_bias[0]):  # type: ignore[index]
+                out = copy(orig)
                 out.rst_if, out._dynamic_bias = rst, dyn
                 return out
-            return s
+            return orig
 
         conns = tuple(
             Conn(
-                _sub(c.src),
-                _sub(c.dst),
-                _sub(c.enable_if) if c.enable_if is not None else None,
-                _sub(c.alt_src) if c.alt_src is not None else None,
+                _sub(c.src, 'src'),
+                _sub(c.dst, 'dst'),
+                _sub(c.enable_if, 'src') if c.enable_if is not None else None,
+                _sub(c.alt_src, 'src') if c.alt_src is not None else None,
             )
             for c in self.conns
         )
+        insts_list: list[tuple[str, dict[str, str]]] = []
+        for k, pm in self.sub_insts:
+            sub_sigs = self.submodules[k]._signals
+            new_pm: dict[str, str] = {}
+            for p, t in pm.items():
+                role = 'src' if sub_sigs[p].mode == 'r' else 'dst'
+                if (sigs[t] == pat if exact else t == old) and (side is None or side == role):
+                    assert rep is rep.raw, 'Submodule port replacement requires a raw signal'
+                    new_pm[p] = new
+                else:
+                    new_pm[p] = t
+            insts_list.append((k, new_pm))
+        insts = tuple(insts_list)
+
         extra = tuple(_sub(s) for s in self._signals.values())
-        io_order = tuple(dict.fromkeys(new if k == old else k for k in (*self._inp_signal_names, *self._out_signal_names)))
-        insts = tuple((k, {p: (new if t == old else t) for p, t in pm.items()}) for k, pm in self.sub_insts)
+        io_order = tuple(
+            dict.fromkeys(
+                new if (k == old and side is None and not exact) else k
+                for k in (*self._inp_signal_names, *self._out_signal_names)
+            )
+        )
         if _in_place:
             self.comb_conns = tuple(c for c in conns if not c.clocked)
             self.reg_conns = tuple(c for c in conns if c.clocked)
@@ -858,7 +921,7 @@ class FSMEmu:
         if sig._dynamic_bias is None:
             return 0
         bias_sig, mult = sig._dynamic_bias
-        bias_val = self._eval_buf(bias_sig.name)[bias_sig.view[0]]
+        bias_val = self._eval_buf(bias_sig.name)[bias_sig.view[0] + self._get_bias(bias_sig)]
         return int(bias_val) * mult
 
     def _is_reset(self, sig: Signal) -> bool:

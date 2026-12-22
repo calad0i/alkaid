@@ -74,8 +74,10 @@ def topo_check_and_sort(conns: Sequence[Conn]) -> list[Conn]:
         if conn.enable_if is not None:
             src_reads.append(conn.enable_if)
         for sig in (conn.src, conn.dst, conn.enable_if, conn.alt_src):
-            if sig is not None and sig._dynamic_bias is not None:
-                src_reads.append(sig._dynamic_bias[0])
+            cur = sig
+            while cur is not None and cur._dynamic_bias is not None:
+                cur = cur._dynamic_bias[0]
+                src_reads.append(cur)
         for sig in src_reads:
             rkey, rnode = _node(sig.name)
             spans = (sig.view,) if sig.reg else _spans(sig)
