@@ -93,24 +93,6 @@ def propagate_constants(fsm: FSM) -> FSM:
     roots = [_strip_zero_width(s, memo) for s in signals.values() if s.exposed or s.name in sub_bound]
     cur_conns = list(fsm.conns)
     taken = _referenced_names(cur_conns, roots)
-    const_wires: dict[str, Signal] = {}
-    alias_conns: list[Conn] = []
-
-    def _to_wire(sig: Signal) -> Signal:
-        if (w_raw := const_wires.get(sig.name)) is None:
-            w_name = f'{sig.name}_wire'
-            while w_name in taken:
-                w_name = f'_{w_name}'
-            taken.add(w_name)
-            w_raw = Signal(w_name, exposed=False, precisions=sig.raw.precisions, reg=False, mode='rw')
-            const_wires[sig.name] = w_raw
-            alias_conns.append(Conn(sig.raw, w_raw))
-        return w_raw[sig.view[0] : sig.view[1]]
-
-    def _make_conn(src: Signal, dst: Signal, enable_if: Signal | None = None, alt_src: Signal | None = None) -> Conn:
-        if alt_src is not None and src.reg != alt_src.reg:
-            src, alt_src = (_to_wire(src), alt_src) if src.reg else (src, _to_wire(alt_src))
-        return Conn(src, dst, enable_if=enable_if, alt_src=alt_src)
 
     while True:
         next_conns: list[Conn] = []
@@ -127,7 +109,7 @@ def propagate_constants(fsm: FSM) -> FSM:
                 continue
             src = _strip_zero_width(conn.src, memo)
             alt = _strip_zero_width(conn.alt_src, memo) if conn.alt_src is not None else None
-            next_conns.append(_make_conn(src, dst, enable_if=en, alt_src=alt))
+            next_conns.append(Conn(src, dst, enable_if=en, alt_src=alt))
 
         used = _referenced_names(next_conns, roots)
         dead = [name for name in fsm.logic if f'INTERNAL_{name}_outp' not in used]
@@ -154,7 +136,7 @@ def propagate_constants(fsm: FSM) -> FSM:
             mode='r',
         )
         cur_conns = [
-            _make_conn(
+            Conn(
                 zero_sig[0 : c.src.size] if not c.src.exposed and c.src.width == 0 else c.src,
                 c.dst,
                 enable_if=c.enable_if,
@@ -166,10 +148,6 @@ def propagate_constants(fsm: FSM) -> FSM:
             )
             for c in cur_conns
         ]
-
-    if alias_conns:
-        final_used = _referenced_names(cur_conns, roots)
-        cur_conns = [c for c in alias_conns if c.dst.name in final_used] + cur_conns
 
     new_comb_conns = tuple(c for c in cur_conns if not c.clocked)
     if new_comb_conns != orig_comb_conns:

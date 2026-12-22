@@ -77,7 +77,7 @@ def _fsm_ord(f: FSM, memo: dict[FSM, tuple]) -> tuple:
             f.larp,
             f.name if f.larp else '',
             tuple((s.name, _sig_props(s)) for s in (*f.inp_signals, *f.out_signals)),
-            tuple((n, _sig_props(s)) for n, s in f._signals.items()),
+            tuple((n, _sig_props(s), _side_ord(s.rst_if)) for n, s in f._signals.items()),
             tuple((k, _comb_ord(c)) for k, c in f.logic.items()),
             tuple(_conn_ord(c) for c in f.comb_conns),
             tuple(_conn_ord(c) for c in f.reg_conns),
