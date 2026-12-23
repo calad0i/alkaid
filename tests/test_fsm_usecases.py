@@ -511,12 +511,22 @@ def test_soft_reset_follows_registered_reset_control(temp_directory):
     identity_in, identity_out = _comb_io_signals('identity', identity)
     rst = Signal('rst', True, ((0, 1, 0),), reg=False, mode='r')
     data = Signal('data', True, ((0, 4, 0),), reg=False, mode='r')
-    rst_q = Signal('rst_q', False, ((0, 1, 0),), reg=True, mode='rw', rst_to=(0,))
-    state = Signal('state', False, ((0, 4, 0),), reg=True, mode='rw', rst_if=rst_q, rst_to=(0,))
+    rst_q = Signal('rst_q', False, ((0, 1, 0),) * 2, rst_to=(0, 0))
+    ctrl = Signal('ctrl', False, ((0, 1, 0),) * 3, reg=False)
+    state = Signal('state', False, ((0, 4, 0),), reg=True, mode='rw', rst_if=ctrl[2], rst_to=(0,))
     y = Signal('y', True, ((0, 4, 0),), reg=False, mode='w')
     fsm = FSM(
         {'identity': identity},
-        (Conn(rst, rst_q), Conn(data, identity_in), Conn(identity_out, state), Conn(state, y)),
+        (
+            Conn(data, rst_q[0]),
+            Conn(rst, rst_q[1]),
+            Conn(data, ctrl[0]),
+            Conn(rst_q, ctrl[1:3]),
+            Conn(data, identity_in),
+            Conn(identity_out, state),
+            Conn(state, y),
+        ),
+        _optimized=True,
     )
 
     path = Path(temp_directory) / 'verilog' / 'registered_reset_control'
@@ -1654,3 +1664,45 @@ def test_unpacked_array_views(tmp_path, rtl_flavor):
     else:
         assert ' := (others => "00011111111111")' in src
     assert ('ram [0:3]' if rtl_flavor == 'verilog' else 'signal ram: array_ram') in src
+
+
+def _partition_fsm():
+    bit, word = ((0, 1, 0),), ((1, 7, 0),)
+    rst = Signal('rst', True, bit, reg=False, mode='r')
+    en = Signal('en', True, bit, reg=False, mode='r')
+    addr = Signal('addr', True, ((0, 2, 0),), reg=False, mode='r')
+    din = Signal('din', True, word * 3, reg=False, mode='r')
+    ctrl = Signal('ctrl', False, (*bit, *bit, (0, 0, 0), *bit), rst_to=(0, 1, 0, 0))
+    data = Signal('data', False, word * 4, rst_if=ctrl[1], rst_to=(3, -5, 7, 11), attrs={'mark_debug': 'true'})
+    indexed = data[0]
+    indexed._dynamic_bias = (addr, 1)
+    conns = (
+        Conn(en, ctrl[0]),
+        Conn(rst, ctrl[1]),
+        Conn(en, ctrl[2]),
+        Conn(en, ctrl[3]),
+        Conn(din[0], data[0], enable_if=ctrl[0]),
+        Conn(din[1:3], data[1:3], enable_if=ctrl[3], alt_src=data[0:2]),
+        Conn(indexed, Signal('value', True, word, reg=False, mode='w')),
+        Conn(data, Signal('all_data', True, word * 4, reg=False, mode='w')),
+    )
+    return FSM({}, conns, _optimized=True)
+
+
+def test_signal_partition(tmp_path, rtl_flavor):
+    original = _partition_fsm()
+    split = original._partition('data', [True, False, False, True], names=('outer', 'inner'))
+    split = split._partition('ctrl', [True, True, True, False], names=('controls', 'enable_q'))
+    rng = np.random.default_rng(77)
+    data = {
+        'din': rng.integers(-64, 64, (20, 3)),
+        'en': rng.integers(0, 2, 20),
+        'rst': np.arange(20) == 7,
+        'addr': np.arange(20) % 4,
+    }
+    expected = _fsmemu_run(original, data, 20)
+    ref, got = _run_both(split, data, 'split_top', tmp_path, rtl_flavor)
+    for name in expected:
+        np.testing.assert_array_equal(ref[name], expected[name])
+        np.testing.assert_array_equal(got[name], expected[name])
+    assert 'reset_assert_cycles = 2;' in (tmp_path / 'sim/fsm_config.hh').read_text()

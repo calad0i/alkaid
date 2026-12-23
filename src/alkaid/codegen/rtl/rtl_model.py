@@ -192,13 +192,18 @@ def _collect_reset_chains(cur: FSM) -> list[tuple[Signal, int]]:
             key = (rst.name, rst.view)
             assert key not in seen, f'Cycle in reset-control chain at {rst.name}'
             seen.add(key)
-            drivers = [conn for conn in cur.writes_into(rst) if conn.dst.view == rst.view]
+            lane = rst.view[0]
+            drivers = [
+                c
+                for c in cur.writes_into(rst)
+                if c.dst.view == rst.view or (c.dst._dynamic_bias is None and lane in range(*c.dst.view))
+            ]
             assert len(drivers) == 1, f'Internal reset control {rst.name} must have one direct driver'
             driver = drivers[0]
             assert driver.enable_if is None and driver.alt_src is None, (
                 f'Internal reset control {rst.name} must have an unconditional driver'
             )
-            rst = driver.src
+            rst = driver.src[lane - driver.dst.view[0]]
             assert rst.size == 1 and rst.width == 1, f'Reset control {rst.name} must be a single bit'
             cycles += int(driver.clocked)
         resolved.append((rst, cycles))

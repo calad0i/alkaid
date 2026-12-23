@@ -5,6 +5,7 @@ from copy import copy
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import cached_property
+from itertools import compress, pairwise
 from pathlib import Path
 from typing import Literal
 
@@ -119,16 +120,20 @@ class Signal:
         if mode == 'r' and exposed:
             assert not reg, 'Input signal cannot be register. Capture to internal reg if needed'
         assert reg or (rst_if is None and rst_to is None), 'Wire signal cannot have reset'
+        self._precisions = tuple(Precision(bool(k), int(i), int(f)) for k, i, f in precisions)
         if rst_to is not None:
             assert len(rst_to) == len(precisions), 'Reset value length must match precision length'
-            self._rst_to = tuple(_quantize(x, *kif) for x, kif in zip(rst_to, precisions))
+            self._rst_to = tuple(_quantize(x, *kif) for x, kif in zip(rst_to, self._precisions))
         elif rst_if is not None:
             self._rst_to = tuple(0.0 for _ in precisions)
-        self._precisions = tuple(Precision(bool(kif[0]), kif[1], kif[2]) for kif in precisions)
 
         view = view or (0, len(precisions))
+        self._dynamic_bias = None
         if _dynamic_bias is not None:
             idx, mult = _dynamic_bias
+            mult = int(mult)
+            self._dynamic_bias = (idx, mult)
+            assert mult > 0, 'Dynamic bias multiplier must be positive'
             assert idx.size == 1
             prec = idx.precisions[0]
             assert not prec.signed and prec.fractional == 0
@@ -147,7 +152,6 @@ class Signal:
         self.exposed = exposed
         self.rst_if = rst_if
         self.reg = reg
-        self.schedule = schedule
         self.mode = mode
         self._view = view
         self.schedule = ModuloSchedule(*schedule) if isinstance(schedule, Sequence) else schedule
@@ -157,7 +161,6 @@ class Signal:
                 continue
             assert isinstance(key, str) and key and isinstance(value, (str, int, bool))
             self.attrs[key] = value
-        self._dynamic_bias = _dynamic_bias
 
     @property
     def jump_width(self) -> int:
@@ -726,6 +729,60 @@ class FSM:
             sub_insts=insts,
             meta=self.meta,
         )
+
+    def _partition(self, sig: Signal | str, mask: Sequence[bool] | np.ndarray, *, names: tuple[str, str]) -> 'FSM':
+        """Split an internal register into (selected, remainder), keeping the original name as a read wire."""
+        name = sig if isinstance(sig, str) else sig.name
+        assert name in self.signals, f'Signal {name!r} must be present in FSM'
+        reg = self.signals[name]
+        assert not reg.exposed, f'Cannot break down exposed port {name!r}'
+        assert reg.reg, f'Cannot break down wire {name!r}'
+        for key, ports in self.sub_insts:
+            assert all(ports[p.name] != name for p in self.submodules[key].out_signals), (
+                f'Cannot break down submodule output {name!r}'
+            )
+
+        selected = np.asarray(mask, dtype=bool)
+        assert selected.shape == (reg.size,), f'Mask length must match {name!r} size {reg.size}'
+        if not reg.width or selected.all() or not selected.any():
+            return self
+        assert names[0] != names[1], f'Partition names must be distinct: {names!r}'
+        pins = {f'INTERNAL_{tag}_{suffix}' for tag in self.logic for suffix in ('inp', 'outp')}
+        assert set(names).isdisjoint(self.signals.keys() | pins), f'Partition name collision: {names!r}'
+
+        def part(part_name: str, lanes: np.ndarray) -> Signal:
+            precs = tuple(compress(reg.precisions, lanes))
+            reset = None if reg.rst_to is None else tuple(compress(reg.rst_to, lanes))
+            return Signal(part_name, False, precs, rst_if=reg.rst_if, rst_to=reset, attrs=reg.attrs)
+
+        picked, remainder = part(names[0], selected), part(names[1], ~selected)
+        counts = np.cumsum(np.insert(selected, 0, False))
+
+        def remap(lo: int, hi: int) -> Signal:
+            start, end = int(counts[lo]), int(counts[hi])
+            if start == end:
+                return remainder[lo - start : hi - end]
+            assert end - start == hi - lo
+            return picked[start:end]
+
+        wire = Signal(name, False, reg.precisions, reg=False)
+        cuts = [0, *(np.flatnonzero(np.diff(selected)) + 1).tolist(), reg.size]
+        reads = [Conn(remap(lo, hi), wire[lo:hi]) for lo, hi in pairwise(cuts) if wire[lo:hi].width]
+        writes = []
+        for conn in self.reg_conns:
+            if conn.dst.name != name:
+                writes.append(conn)
+                continue
+            assert conn.dst._dynamic_bias is None, 'Cannot break down signal with dynamic-bias writes'
+            if conn.dst.width:
+                writes.append(Conn(conn.src, remap(*conn.dst.view), conn.enable_if, conn.alt_src))
+
+        out = copy(self)
+        out.comb_conns = (*reads, *self.comb_conns)
+        out.reg_conns = tuple(writes)
+        out.replace(name, wire, _in_place=True)
+        _check_single_assignment(out)
+        return out
 
     @property
     def wires(self) -> dict[str, Signal]:
