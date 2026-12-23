@@ -48,7 +48,7 @@ class ReplayPool(ReplayOperationBase):
             if op == 'max':
                 out = np.amax(inputs, axis=axis, keepdims=keepdims)  # type: ignore
             else:  # avg
-                out = np.sum(inputs, axis=axis, keepdims=keepdims) / prod(inputs.shape[1:-1])  # type: ignore
+                out = np.sum(inputs, axis=axis, keepdims=keepdims) * np.float32(1 / prod(inputs.shape[1:-1]))  # type: ignore
         else:
             assert isinstance(self.op, BasePooling), f'Unknown pooling layer: {type(self.op)}'
             pool_size = self.op.pool_size
@@ -84,7 +84,7 @@ class ReplayPool(ReplayOperationBase):
                 x = FVArray(_vars, x.solver_options)
                 out = np.max(x, axis=-2)  # type: ignore
             else:  # avg
-                out = np.sum(x, axis=-2) / np.sum(_mask, axis=-2)  # type: ignore
+                out = np.sum(x, axis=-2) * np.float32(1 / np.sum(_mask, axis=-2))  # type: ignore
 
         if data_format == 'channels_first':
             out = np.moveaxis(out, -1, 1)  # type: ignore
