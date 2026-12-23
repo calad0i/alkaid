@@ -1,3 +1,4 @@
+import re
 from collections.abc import Sequence
 
 from .types import Op, QInterval
@@ -92,16 +93,59 @@ def upgrade_model_data(data: Sequence, spec_version: int | None, target_version:
     return data
 
 
+_ATTR_ITEM_RE = re.compile(r'([A-Za-z_]\w*)(?:\s*=\s*(?:"([^"]*)"|([+-]?\d(?:_?\d)*)|([A-Za-z_]\w*)))?')
+_ATTR_SPLIT_RE = re.compile(r',(?=(?:[^"]*"[^"]*")*[^"]*$)')
+
+
+def upgrade_fsm_attrs(attrs: str | dict | None) -> dict[str, str | int | bool]:
+    if attrs is None:
+        return {}
+    if isinstance(attrs, dict):
+        return dict(attrs)
+    if not isinstance(attrs, str) or re.sub(r'\(\*.*?\*\)', '', attrs, flags=re.DOTALL).strip():
+        raise ValueError(f'Malformed FSM signal attrs: {attrs!r}')
+    out: dict[str, str | int | bool] = {}
+    for body in re.findall(r'\(\*(.*?)\*\)', attrs, flags=re.DOTALL):
+        for item in _ATTR_SPLIT_RE.split(body):
+            if not (part := item.strip()):
+                continue
+            m = _ATTR_ITEM_RE.fullmatch(part)
+            if m is None:
+                raise ValueError(f'Malformed FSM signal attrs: {attrs!r}')
+            k, s_val, i_val, id_val = m.groups()
+            if s_val is not None:
+                out[k] = s_val
+            elif i_val is not None:
+                out[k] = int(i_val)
+            elif id_val in ('true', 'false'):
+                out[k] = id_val == 'true'
+            else:
+                out[k] = id_val if id_val is not None else True
+    return out
+
+
+def _upgrade_fsm_signal_v4(sig: list | None) -> list | None:
+    if sig is None:
+        return None
+    out = list(sig)
+    out[3] = _upgrade_fsm_signal_v4(out[3])
+    out[8] = upgrade_fsm_attrs(out[8])
+    if out[10] is not None:
+        out[10] = [_upgrade_fsm_signal_v4(out[10][0]), out[10][1]]
+    return out
+
+
 def _upgrade_fsm_v4_to_v5(data: dict) -> dict:
+    extra_raw = data.get('extra_signals', data.get('orphan_signals', ()))
     return {
         'combs': dict(data['logic']),
         'fsms': {
             'fsm_0': {
                 'meta': None,
                 'logic': {k: k for k in data['logic']},
-                'conns': data['conns'],
+                'conns': [{k: _upgrade_fsm_signal_v4(v) for k, v in c.items()} for c in data['conns']],
                 'signal_order': data['signal_order'],
-                'extra_signals': [],
+                'extra_signals': [_upgrade_fsm_signal_v4(s) for s in extra_raw],
                 'submodules': {},
                 'sub_insts': [],
                 'larp': False,

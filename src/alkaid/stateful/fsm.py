@@ -111,7 +111,7 @@ class Signal:
         schedule: ModuloSchedule | None = None,
         mode: str = '',
         view: tuple[int, int] | None = None,
-        attrs: str | None = None,
+        attrs: Mapping[str, str | int | bool] | None = None,
         _dynamic_bias: 'tuple[Signal, int] | None' = None,
     ):
         assert mode in ('', 'r', 'w', 'rw'), 'Mode must be one of "", "r", "w", "rw"'
@@ -151,7 +151,9 @@ class Signal:
         self.mode = mode
         self._view = view
         self.schedule = ModuloSchedule(*schedule) if isinstance(schedule, Sequence) else schedule
-        self.attrs = attrs
+        self.attrs: dict[str, str | int | bool] = dict(attrs) if attrs else {}
+        if self.attrs:
+            assert all(isinstance(k, str) and k and isinstance(v, (str, int, bool)) for k, v in self.attrs.items())
         self._dynamic_bias = _dynamic_bias
 
     @property
@@ -175,6 +177,9 @@ class Signal:
         r.__dict__.pop('kif', None)
         return r
 
+    def _attrs_key(self) -> tuple[tuple[str, str, str | int | bool], ...]:
+        return tuple((k, type(v).__name__, v) for k, v in sorted(self.attrs.items()))
+
     def _key(self) -> tuple:
         return (
             self.name,
@@ -186,7 +191,7 @@ class Signal:
             self.schedule,
             self.mode,
             self._view,
-            self.attrs,
+            self._attrs_key(),
             self._dynamic_bias,
         )
 
@@ -214,7 +219,7 @@ class Signal:
             self.reg,
             self.schedule.to_list() if self.schedule is not None else None,
             self.mode,
-            self.attrs,
+            dict(self.attrs),
             list(self.view),
             [self._dynamic_bias[0].to_list(), self._dynamic_bias[1]] if self._dynamic_bias is not None else None,
         ]
@@ -222,6 +227,10 @@ class Signal:
     @classmethod
     def from_list(cls, lst: list) -> 'Signal':
         name, exposed, precisions, _rst_if_name, rst_to, reg, schedule, mode, attrs, view, _dynamic_bias = lst
+        if not isinstance(attrs, dict):
+            from .._compat import upgrade_fsm_attrs
+
+            attrs = upgrade_fsm_attrs(attrs)
         return cls(
             name,
             exposed,
@@ -553,12 +562,13 @@ class FSM:
                 signals[sig.name] = copy(sig.raw)
             else:
                 cur = signals[sig.name]
-                assert (cur._precisions, cur.reg, cur.exposed, cur.rst_if, cur._rst_to) == (
+                assert (cur._precisions, cur.reg, cur.exposed, cur.rst_if, cur._rst_to, cur._attrs_key()) == (
                     sig._precisions,
                     sig.reg,
                     sig.exposed,
                     sig.rst_if,
                     sig._rst_to,
+                    sig._attrs_key(),
                 ), f'Conflicting declarations for signal {sig.name!r}'
                 if 'r' in sig.mode:
                     cur.read()

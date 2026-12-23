@@ -398,6 +398,10 @@ def test_fsm_wire_topoordering(temp_directory, rtl_flavor):
     r1 = Signal('r', False, ((0, 8, 0),) * 2, reg=True, rst_to=(1, 9), view=(1, 2))
     with pytest.raises(AssertionError, match='Conflicting declarations'):
         FSM({}, (Conn(din[0:1], r0), Conn(din[1:2], r1)))
+    a0 = Signal('ra', False, ((0, 8, 0),) * 2, reg=False, view=(0, 1), attrs={'keep': 'true'})
+    a1 = Signal('ra', False, ((0, 8, 0),) * 2, reg=False, view=(1, 2))
+    with pytest.raises(AssertionError, match='Conflicting declarations'):
+        FSM({}, (Conn(din[0:1], a0), Conn(din[1:2], a1)))
 
 
 @pytest.mark.parametrize('reader_first', (False, True))
@@ -1115,7 +1119,7 @@ def test_submodules_hierarchy_and_flatten(tmp_path):
     np.testing.assert_array_equal(san.predict(stim)['y'].ravel(), [4.0, -1.0, 6.0])
 
 
-def _hierarchical_lut_fsm(*, larp=False):
+def _hierarchical_lut_fsm(*, larp=False, attrs: dict[str, str | int | bool] | None = None):
     u4 = ((0, 4, 0),)
     table = np.arange(16, dtype=np.float64) ** 2 % 13
     lut = _trace_comb([0], [4], [0], lambda v: quantize(v[0].lookup(table), 0, 4, 0))
@@ -1125,10 +1129,13 @@ def _hierarchical_lut_fsm(*, larp=False):
     stage = FSM({'lut': lut}, (Conn(din, lut_in), Conn(lut_out, dout)), name='lut_stage', larp=larp)
 
     x = Signal('x', True, u4, reg=False, mode='r')
-    y = Signal('y', True, u4, reg=False, mode='w')
+    y = Signal('y', True, u4, reg=False, mode='w', attrs=attrs)
     return FSM(
         {},
-        (Conn(x, Signal('din', False, u4, reg=False)), Conn(Signal('dout', False, u4, reg=False), y)),
+        (
+            Conn(x, Signal('din', False, u4, reg=False, attrs=attrs)),
+            Conn(Signal('dout', False, u4, reg=False, attrs=attrs), y),
+        ),
         name='hier_core',
         submodules={'stage': stage},
     )
@@ -1148,10 +1155,25 @@ def test_submodule_hierarchical_emission(tmp_path, rtl_flavor):
 
 @pytest.mark.parametrize(('flavor', 'suffix'), [('verilog', 'v'), ('vhdl', 'vhd')])
 def test_larp_submodule_emission(tmp_path, flavor, suffix):
-    RTLModel(_hierarchical_lut_fsm(larp=True), tmp_path, flavor=flavor).write()
+    attrs: dict[str, str | int | bool] = {'keep': 'true', 'max_fanout': 32}
+    fsm = _hierarchical_lut_fsm(larp=True, attrs=attrs)
+    RTLModel(fsm, tmp_path, flavor=flavor).write()
+    assert FSM.load(tmp_path / 'model/fsm.json.gz') == fsm
     src = tmp_path / 'src'
-    assert 'lut_stage' in (src / f'hier_core.{suffix}').read_text()
+    core = (src / f'hier_core.{suffix}').read_text()
+    wrapper = (src / f'hier_core_wrapper.{suffix}').read_text()
+    assert 'lut_stage' in core
     assert {p.stem for p in src.glob(f'*.{suffix}')} == {'hier_core', 'hier_core_wrapper'}
+    assert 'keep' not in wrapper
+    if flavor == 'verilog':
+        assert '(* keep = "true", max_fanout = 32 *) output wire [3:0] y' in core
+        assert core.count('(* keep = "true", max_fanout = 32 *)') == 3
+    else:
+        assert core.count('attribute keep: string;') == 1
+        assert core.count('attribute max_fanout: integer;') == 1
+        assert core.count(': signal is 32;') == 3
+        entity = core.split('end entity hier_core;')[0]
+        assert 'attribute keep of y: signal is "true";' in entity
 
 
 def test_fold_invariant_lanes_and_cse():

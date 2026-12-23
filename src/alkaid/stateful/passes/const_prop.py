@@ -26,10 +26,17 @@ def _strip_zero_width(sig: Signal, memo: dict[int, Signal]) -> Signal:
         dyn = None if idx.width == 0 or sig.width == 0 else (idx, sig._dynamic_bias[1])
     reg = False if sig.raw.width == 0 else sig.reg
     rst_to = None if sig.raw.width == 0 else sig._rst_to
+    attrs = {} if sig.raw.width == 0 else sig.attrs
     out = sig
-    if rst_if is not sig.rst_if or rst_to is not sig._rst_to or dyn is not sig._dynamic_bias or reg != sig.reg:
+    if (
+        rst_if is not sig.rst_if
+        or rst_to is not sig._rst_to
+        or dyn is not sig._dynamic_bias
+        or reg != sig.reg
+        or attrs != sig.attrs
+    ):
         out = copy(sig)
-        out.rst_if, out._rst_to, out._dynamic_bias, out.reg = rst_if, rst_to, dyn, reg
+        out.rst_if, out._rst_to, out._dynamic_bias, out.reg, out.attrs = rst_if, rst_to, dyn, reg, attrs
     memo[id(sig)] = out
     return out
 

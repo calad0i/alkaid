@@ -178,7 +178,6 @@ def fsm_logic_gen(
     print_latency=False,
     timescale: str | None = None,
     comb_logic_gen_fn=None,
-    no_shreg: bool = False,
     *,
     _top: bool = True,
 ):
@@ -193,14 +192,25 @@ def fsm_logic_gen(
         init = f' := {_rst_literal(sig)}' if sig.reg and sig.rst_to is not None else ''
         declarations.append(f'signal {sig.name}: std_logic_vector({sig.width - 1} downto 0){init};')
     # VHDL takes a port's attribute specification in its entity only, and the architecture sees the entity's declarations.
-    clocked = fsm.clocked_regs
-    port_regs = [sig for sig in fsm.out_signals if sig.name in clocked]
-    internal_regs = [sig for sig in fsm.internal_signals if sig.name in clocked]
     port_attributes: list[str] = []
-    if no_shreg and (port_regs or internal_regs):
-        (port_attributes if port_regs else declarations).append('attribute shreg_extract: string;')
-        port_attributes.extend(f'attribute shreg_extract of {sig.name}: signal is "no";' for sig in port_regs)
-        declarations.extend(f'attribute shreg_extract of {sig.name}: signal is "no";' for sig in internal_regs)
+    declared_attrs: dict[str, str] = {}
+    live_ports = [sig for sig in (*fsm.inp_signals, *fsm.out_signals) if sig.width > 0]
+    for sigs, dest in ((live_ports, port_attributes), (fsm.internal_signals, declarations)):
+        for sig in sigs:
+            for k, v in sig.attrs.items():
+                key = k.lower()
+                if isinstance(v, bool):
+                    typ, lit = 'boolean', 'true' if v else 'false'
+                elif isinstance(v, int):
+                    typ, lit = 'integer', str(v)
+                else:
+                    typ, lit = 'string', f'"{v}"'
+                if key not in declared_attrs:
+                    declared_attrs[key] = typ
+                    dest.append(f'attribute {key}: {typ};')
+                else:
+                    assert declared_attrs[key] == typ, f'Conflicting VHDL types for attribute {key!r}'
+                dest.append(f'attribute {key} of {sig.name}: signal is {lit};')
 
     instances = [
         f'inst_{logic}: entity work.{logic} port map(model_inp=>INTERNAL_{logic}_inp, model_out=>INTERNAL_{logic}_outp);'
@@ -218,7 +228,7 @@ def fsm_logic_gen(
     for sub in fsm.submodules.values():
         if sub.larp:
             continue
-        sub_ret = fsm_logic_gen(sub, sub.name, print_latency, None, comb_logic_gen_fn, no_shreg, _top=False)
+        sub_ret = fsm_logic_gen(sub, sub.name, print_latency, None, comb_logic_gen_fn, _top=False)
         ret.update(sub_ret)
 
     for logic, comb in fsm.logic.items():

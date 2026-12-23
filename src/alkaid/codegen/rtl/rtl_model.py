@@ -16,7 +16,7 @@ from ...stateful.passes import fuse_fsm_ternary, hdl_unit_reserved, sanitize_hdl
 from ...trace.passes import add_surrogate, dead_code_elimin, fuse_ternary_adders
 from ...trace.pipeline import to_pipeline
 from ...types import CombLogic, Precision
-from ._utils import _all_combs, canon_name, run_make_build, verilator_warn_suppression
+from ._utils import _all_combs, _apply_no_shreg, canon_name, run_make_build, verilator_warn_suppression
 
 P_I64 = ctypes.POINTER(ctypes.c_int64)
 P_F64 = ctypes.POINTER(ctypes.c_double)
@@ -376,6 +376,8 @@ class RTLModel:
         suffix = 'v' if flavor == 'verilog' else 'vhd'
         comb_logic_gen_fn = None
         fsm = sanitize_hdl_fsm(self.fsm, flavor=flavor, top_name=self._prj_name)
+        if no_shreg:
+            fsm = _apply_no_shreg(fsm)
         if flavor == 'vhdl':
             assert not xls_opt, 'XLS optimizations are not supported for VHDL codegen.'
             from .vhdl.fsm import fsm_logic_gen, generate_io_wrapper
@@ -391,7 +393,6 @@ class RTLModel:
             print_latency=self._print_latency,
             timescale='`timescale 1 ns / 1 ps',
             comb_logic_gen_fn=comb_logic_gen_fn,
-            no_shreg=no_shreg,
         )
         codes[f'{self._prj_name}_wrapper'] = generate_io_wrapper(fsm, self._prj_name)
         for name, code in codes.items():

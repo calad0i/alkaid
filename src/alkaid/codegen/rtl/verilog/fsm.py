@@ -166,13 +166,22 @@ def _padded_prec(prec: Sequence[Precision]) -> Precision:
     return Precision(bool(kif[0]), int(kif[1]), int(kif[2]))
 
 
+def _fmt_attr_val(v: str | int | bool) -> str:
+    if isinstance(v, bool):
+        return '1' if v else '0'
+    if isinstance(v, int):
+        return str(v)
+    return f'"{v}"'
+
+
 def _to_def_str(sig: Signal, pad=False, force_wire: bool = False, port: str | None = None) -> str:
     if not pad:
         width = sig.width
     else:
         width = sig.size * sum(_padded_prec(sig.precisions))
     kind = 'reg' if sig.reg and not force_wire else 'wire'
-    _type = ' '.join(filter(None, (sig.attrs, port, kind)))
+    attrs = f'(* {", ".join(f"{k} = {_fmt_attr_val(v)}" for k, v in sig.attrs.items())} *)' if sig.attrs and not pad else None
+    _type = ' '.join(filter(None, (attrs, port, kind)))
     return f'{_type} [{width - 1}:0] {sig.name}'
 
 
@@ -197,7 +206,6 @@ def fsm_logic_gen(
     print_latency=False,
     timescale: str | None = '`timescale 1 ns / 1 ps',
     comb_logic_gen_fn=None,
-    no_shreg: bool = False,
     *,
     _top: bool = True,
 ):
@@ -205,10 +213,6 @@ def fsm_logic_gen(
         name = sanitize_hdl_ident(name, flavor='verilog', reserved=hdl_unit_reserved('verilog'))
         fsm = sanitize_hdl_fsm(fsm, flavor='verilog', top_name=name)
     comb_logic_gen_fn = comb_logic_gen_fn or comb_logic_gen
-
-    if no_shreg:
-        for sig in fsm.clocked_regs.values():
-            sig.attrs = '(* shreg_extract = "no" *)'
 
     # header def
 
@@ -264,7 +268,7 @@ def fsm_logic_gen(
     for sub in fsm.submodules.values():
         if sub.larp:
             continue
-        sub_ret = fsm_logic_gen(sub, sub.name, print_latency, timescale, comb_logic_gen_fn, no_shreg, _top=False)
+        sub_ret = fsm_logic_gen(sub, sub.name, print_latency, timescale, comb_logic_gen_fn, _top=False)
         ret.update(sub_ret)
 
     for _name, comb in fsm.logic.items():

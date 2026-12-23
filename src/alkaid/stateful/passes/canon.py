@@ -41,7 +41,7 @@ def _sig_props(s: Signal, *, keep_mode: bool = True) -> tuple:
         s._rst_to or (),
         sched,
         s.mode if keep_mode else '',
-        s.attrs or '',
+        tuple((k, type(v).__name__, v) for k, v in sorted(s.attrs.items())),
     )
 
 
