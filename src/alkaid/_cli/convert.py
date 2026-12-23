@@ -34,6 +34,7 @@ def to_alkaid(
     opt: bool = True,
     n_stages: int = -1,
     no_ternary: bool = False,
+    soft_hierarchy_hint: bool = False,
 ):
 
     if flavor == 'auto':
@@ -111,6 +112,7 @@ def to_alkaid(
             part_name=part_name,
             n_stages=n_stages,
             ternary_fuse=not no_ternary,
+            soft_hierarchy_hint=soft_hierarchy_hint,
         )
         da_model.write(metadata, xls_opt=xls_opt, default_no_shreg=default_no_shreg)
     else:
@@ -238,6 +240,7 @@ def convert_main(args):
         opt=not args.no_opt,
         n_stages=args.n_stages,
         no_ternary=args.no_ternary,
+        soft_hierarchy_hint=args.soft_hierarchy_hint,
     )
 
 
@@ -314,6 +317,12 @@ def _add_convert_args(parser: argparse.ArgumentParser):
         '--no-opt',
         action='store_true',
         help='Disable optimization pass on the traced CombLogic before code generation. IR without optimization is usually not ready for code generation and will likely cause errors. Only use this if you know what you are doing.',
+    )
+    parser.add_argument(
+        '--soft-hierarchy-hint',
+        '-shh',
+        action='store_true',
+        help='Apply Vivado KEEP_HIERARCHY SOFT to ternary sums. May reduce area at the cost of timing.',
     )
     parser.add_argument(
         '--no-ternary',

@@ -22,7 +22,7 @@ file mkdir "${output_dir}/reports"
 
 # synth
 synth_design -top $top_module -mode out_of_context -global_retiming on \
-    -flatten_hierarchy full -resource_sharing auto -directive AreaOptimized_High
+    -flatten_hierarchy rebuilt -resource_sharing auto -directive AreaOptimized_High
 
 create_clock -period $clock_period -name default [get_ports ap_clk]
 set_clock_uncertainty $clock_uncertainty [get_clocks default]

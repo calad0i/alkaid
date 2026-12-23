@@ -314,6 +314,7 @@ class RTLModel:
         clock_uncertainty: float = 0.1,
         io_delay_minmax: tuple[float, float] = (0.2, 0.4),
         ternary_fuse: bool = True,
+        soft_hierarchy_hint: bool = False,
     ):
         self._flavor = flavor.lower()
         assert self._flavor in ('vhdl', 'verilog'), f'Unsupported flavor {flavor}, only vhdl and verilog are supported.'
@@ -328,6 +329,7 @@ class RTLModel:
         self._print_latency = print_latency
         self.__src_root = Path(__file__).parent
         self._part_name = part_name
+        self._soft_hierarchy_hint = soft_hierarchy_hint
         self._clock_period = clock_period
         self._clock_uncertainty = clock_uncertainty
         self._io_delay_minmax = io_delay_minmax
@@ -413,6 +415,9 @@ class RTLModel:
 
         for path in self.__src_root.glob(f'{flavor}/source/*.{suffix}'):
             shutil.copy(path, self._path / 'src/static')
+
+        hint = self.__src_root / 'common_source/soft_hierarchy.xdc'
+        (self._path / 'src/static/soft_hierarchy.xdc').write_text(hint.read_text() if self._soft_hierarchy_hint else '')
 
         _write_ooc_scripts(self.__src_root, self._path, self._prj_name, flavor, self._part_name)
         registered = self.fsm.has_clocked_regs
