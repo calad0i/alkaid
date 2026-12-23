@@ -111,7 +111,7 @@ class Signal:
         schedule: ModuloSchedule | None = None,
         mode: str = '',
         view: tuple[int, int] | None = None,
-        attrs: Mapping[str, str | int | bool] | None = None,
+        attrs: Mapping[str, str | int | bool | None] | None = None,
         _dynamic_bias: 'tuple[Signal, int] | None' = None,
     ):
         assert mode in ('', 'r', 'w', 'rw'), 'Mode must be one of "", "r", "w", "rw"'
@@ -151,9 +151,12 @@ class Signal:
         self.mode = mode
         self._view = view
         self.schedule = ModuloSchedule(*schedule) if isinstance(schedule, Sequence) else schedule
-        self.attrs: dict[str, str | int | bool] = dict(attrs) if attrs else {}
-        if self.attrs:
-            assert all(isinstance(k, str) and k and isinstance(v, (str, int, bool)) for k, v in self.attrs.items())
+        self.attrs: dict[str, str | int | bool] = {}
+        for key, value in (attrs or {}).items():
+            if key == 'alkaid::unpacked_array' and value is None:
+                continue
+            assert isinstance(key, str) and key and isinstance(value, (str, int, bool))
+            self.attrs[key] = value
         self._dynamic_bias = _dynamic_bias
 
     @property

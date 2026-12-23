@@ -24,6 +24,13 @@ PP_F64 = ctypes.POINTER(P_F64)
 P_SIZE = ctypes.POINTER(ctypes.c_size_t)
 
 
+def _max_init_width(fsm: FSM) -> int:
+    width = max((sig.width for sig in fsm.signals.values() if sig.rst_to is not None), default=0)
+    for sub in fsm.submodules.values():
+        width = max(width, _max_init_width(sub))
+    return width
+
+
 def _verilator_ident(name: str) -> str:
     return name.replace('__', '___05F')
 
@@ -478,6 +485,11 @@ class RTLModel:
         env['STAMP'] = self._uuid
         env['EXTRA_CXXFLAGS'] = '-fopenmp' if openmp else ''
         env['VERILATOR_FLAGS'] = verilator_warn_suppression()
+        if self._flavor == 'vhdl':
+            # GHDL may fold the entire memory into one literal
+            width = _max_init_width(self.fsm)
+            if width > 65536:
+                env['VERILATOR_FLAGS'] += f' --max-num-width {width}'
         if not self._dirty:
             env['VERILATOR_FLAGS'] = '-Wall ' + env['VERILATOR_FLAGS']
         if _env is not None:

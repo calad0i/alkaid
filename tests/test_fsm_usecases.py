@@ -75,7 +75,7 @@ def _run_both(fsm: FSM, data: dict, prj_name: str, path, flavor: str, steps: int
     if steps is None:
         steps = min(len(data[p.name]) for p in fsm.inp_signals)
     data = {k: np.asarray(v, dtype=np.float64) for k, v in data.items()}
-    tail = max(p.schedule.bias for p in fsm.out_signals if p.schedule is not None)
+    tail = max((p.schedule.bias for p in fsm.out_signals if p.schedule is not None), default=0)
     ref_emu = FSMEmu(fsm)
     ref_emu.soft_reset()
     ref = ref_emu.run(data, steps=steps, extra_steps=tail)
@@ -585,13 +585,10 @@ def test_sync_fifo(temp_directory, rtl_flavor):
     rd_en = np.concatenate([np.zeros(depth), np.ones(depth)])
     din = np.concatenate([pushed, np.zeros(depth)])
 
-    ref, got = _run_both(
-        fsm,
-        {'wr_en': wr_en, 'rd_en': rd_en, 'din': din},
-        'fifo_top',
-        Path(temp_directory) / rtl_flavor / 'fifo',
-        rtl_flavor,
-    )
+    out_dir = Path(temp_directory) / rtl_flavor / 'fifo'
+    ref, got = _run_both(fsm, {'wr_en': wr_en, 'rd_en': rd_en, 'din': din}, 'fifo_top', out_dir, rtl_flavor)
+    src = (out_dir / 'src' / f'fifo_top.{"v" if rtl_flavor == "verilog" else "vhd"}').read_text()
+    assert ('[0:3];' if rtl_flavor == 'verilog' else 'is array (0 to 3) of std_logic_vector(7 downto 0)') in src
     # First-word-fall-through: mem[rptr] shows each stored word the cycle before its pop
     # completes, so the head walks the FIFO in push order over the drain.
     np.testing.assert_array_equal(got['dout'], ref['dout'])
@@ -628,13 +625,10 @@ def test_dynamic_view_reset_load_enable(temp_directory, rtl_flavor):
         'addr': np.array([0, 2, 2, 2], dtype=np.float64),
         'din': np.array([0, 42, 0, 0], dtype=np.float64),
     }
-    ref, got = _run_both(
-        fsm,
-        data,
-        'dyn_rst_top',
-        Path(temp_directory) / rtl_flavor / 'dyn_rst',
-        rtl_flavor,
-    )
+    out_dir = Path(temp_directory) / rtl_flavor / 'dyn_rst'
+    ref, got = _run_both(fsm, data, 'dyn_rst_top', out_dir, rtl_flavor)
+    src = (out_dir / 'src' / f'dyn_rst_top.{"v" if rtl_flavor == "verilog" else "vhd"}').read_text()
+    assert ('reg [31:0]' if rtl_flavor == 'verilog' else 'std_logic_vector(31 downto 0)') in src
     np.testing.assert_array_equal(got['dout'], ref['dout'])
     np.testing.assert_array_equal(got['dout'][:, 0], np.array([0, 42, 42, 0], dtype=np.float64))
 
@@ -838,7 +832,7 @@ def test_hdl_identifier_sanitization(temp_directory, rtl_flavor):
     path = Path(temp_directory) / rtl_flavor / 'adversarial_names'
     with pytest.warns(UserWarning):
         model = RTLModel(fsm, path, prj_name='0-bad-top_', flavor=rtl_flavor)
-        model.compile(nproc=1, no_shreg=True)
+        model.compile(nproc=1)
 
     assert list(model.fsm.logic) == ['0-blk_']
     x = np.array([3, 7, 11, 5, 9, 2], dtype=np.float64)
@@ -1545,3 +1539,118 @@ def test_narrow_internal_signals(tmp_path, rtl_flavor):
     for k in raw_out:
         np.testing.assert_array_equal(opt_out[k], raw_out[k])
         np.testing.assert_array_equal(got_rtl[k], ref_rtl[k])
+
+
+def _array_fsm(requested, depth, dynamic=True):
+    byte = ((0, 8, 0),)
+    addr = Signal('addr', True, ((0, 2, 0),), reg=False, mode='r')
+    mem = Signal(
+        'mem',
+        False,
+        byte * depth,
+        reg=True,
+        rst_to=(0,) * depth,
+        attrs={'alkaid::unpacked_array': requested},
+        view=(0, 1),
+        _dynamic_bias=(addr, 1) if dynamic else None,
+    )
+    dout = Signal('dout', True, byte, reg=False, mode='w')
+    return FSM({}, (Conn(mem, dout),), _optimized=True)
+
+
+@pytest.mark.parametrize('flavor', ('verilog', 'vhdl'))
+@pytest.mark.parametrize('dynamic, error', [(True, 'out of bounds'), (False, 'dynamic access')])
+def test_invalid_unpacked_array_request(tmp_path, flavor, dynamic, error):
+    fsm = _array_fsm(True, 3, dynamic)
+    with pytest.raises(AssertionError, match=f"Unpacked array 'mem'.*{error}"):
+        RTLModel(fsm, tmp_path, prj_name='invalid_array', flavor=flavor).write()
+
+
+@pytest.mark.parametrize('flavor', ('verilog', 'vhdl'))
+@pytest.mark.parametrize('requested, depth, unpacked', [(None, 4, True), (None, 3, False), (False, 4, False), (True, 4, True)])
+def test_array_inference(tmp_path, flavor, requested, depth, unpacked):
+    fsm = _array_fsm(requested, depth)
+    RTLModel(fsm, tmp_path, prj_name='inferred', flavor=flavor).write()
+    ext = 'v' if flavor == 'verilog' else 'vhd'
+    src = (tmp_path / f'src/inferred.{ext}').read_text()
+    assert (('mem [0:' if flavor == 'verilog' else 'signal mem: array_') in src) == unpacked
+
+
+def test_nonuniform_unpacked_array_init(tmp_path, rtl_flavor):
+    word = ((1, 5, 2), (0, 5, 0))
+    # 65,536-bit literal boundary splits a word
+    addresses = np.arange(8192)
+    values = np.column_stack(((addresses % 256 - 128) / 4, addresses // 256))
+    addr = Signal('addr', True, ((0, 13, 0),), reg=False, mode='r')
+    mem = Signal(
+        'mem',
+        False,
+        word * len(addresses),
+        reg=True,
+        rst_to=tuple(map(float, values.ravel())),
+        attrs={'alkaid::unpacked_array': True},
+        view=(0, 2),
+        _dynamic_bias=(addr, 2),
+    )
+    dout = Signal('dout', True, word, reg=False, mode='w')
+    fsm = FSM({}, (Conn(mem, dout),), _optimized=True)
+    ref, got = _run_both(fsm, {'addr': addresses}, 'nonuniform', tmp_path, rtl_flavor)
+    np.testing.assert_array_equal(got['dout'], ref['dout'])
+    np.testing.assert_array_equal(got['dout'], values)
+
+
+def test_unpacked_array_views(tmp_path, rtl_flavor):
+    word = ((1, 8, 0), (0, 5, 0))
+    addr = Signal('addr', True, ((0, 2, 0),), reg=False, mode='r')
+    bank = Signal('bank', True, ((0, 1, 0),), reg=False, mode='r')
+    din = Signal('din', True, word, reg=False, mode='r')
+    ram = Signal(
+        'ram',
+        False,
+        word * 4,
+        reg=True,
+        rst_to=(-1, 3) * 4,
+        view=(0, 2),
+        _dynamic_bias=(addr, 2),
+        attrs={'ram_style': 'block', 'alkaid::unpacked_array': True},
+    )
+    # Word 1 + 2 * bank
+    odd = Signal(
+        'ram',
+        False,
+        word * 4,
+        reg=True,
+        rst_to=ram.raw.rst_to,
+        attrs=ram.attrs,
+        view=(2, 4),
+        _dynamic_bias=(bank, 4),
+    )
+
+    def output(name, src):
+        return Conn(src, Signal(name, True, src.precisions, reg=False, mode='w'))
+
+    conns = (
+        Conn(din, ram, enable_if=bank),
+        output('dout', ram),
+        output('array_ram', ram[1:2]),  # VHDL type name collision
+        output('dstat', ram.raw[4:6]),
+        output('dodd', odd),
+    )
+    fsm = FSM({}, conns, _optimized=True)
+    data = {
+        'addr': [0, 2, 1, 0, 2, 1],
+        'bank': [1, 1, 1, 0, 0, 0],
+        'din': [[-17, 9], [42, 23], [-5, 11], [0, 0], [0, 0], [0, 0]],
+    }
+    ref, got = _run_both(fsm, data, 'unpacked_top', tmp_path, rtl_flavor)
+    for name in ref:
+        np.testing.assert_array_equal(got[name], ref[name])
+    ext = 'v' if rtl_flavor == 'verilog' else 'vhd'
+    src = (tmp_path / 'src' / f'unpacked_top.{ext}').read_text()
+    assert 'alkaid::' not in src and 'ram_style' in src
+    if rtl_flavor == 'verilog':
+        assert 'for (init_idx = 0; init_idx < 4; init_idx = init_idx + 1) ram[init_idx]' in src
+        assert 'ram[0] =' not in src
+    else:
+        assert ' := (others => "00011111111111")' in src
+    assert ('ram [0:3]' if rtl_flavor == 'verilog' else 'signal ram: array_ram') in src

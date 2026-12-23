@@ -6,6 +6,7 @@ from ....stateful import FSM, Conn, Signal
 from ....stateful.passes import hdl_unit_reserved, sanitize_hdl_fsm, sanitize_hdl_ident
 from ....types import Precision
 from .._utils import _all_combs
+from .._utils.unpacked import _Arrays, _signal_ref, _unpacked_arrays, _WordArray
 from .comb import comb_logic_gen
 from .io_map import BitMap, gen_io_map
 from .lookup import lookup_source
@@ -61,25 +62,12 @@ def _name(name: str, lo: int, hi: int, offset: str | None) -> str:
     return f'{name}[{start} +: {hi - lo}]'
 
 
-def _bit_offset(sig: Signal) -> int:
-    return sum(sum(p) for p in sig.raw.precisions[: sig.view[0]])
-
-
-def _get_dyn_offset(sig: Signal) -> str | None:
-    """Verilog bit-offset expression `idx * jump_width` for a dynamically-biased view, else None."""
-    if sig._dynamic_bias is None:
-        return None
-    idx = sig._dynamic_bias[0]
-    lo = _bit_offset(idx)
-    hi = lo + sum(idx.bitwidths)
-    return f'{idx.name}[{hi - 1}:{lo}] * {sig.jump_width}'
-
-
-def _single_bit(sig: Signal) -> str:
+def _single_bit(sig: Signal, unpacked: _Arrays) -> str:
     assert sig.size == 1 and sig.width == 1
-    if sig._dynamic_bias is not None:
-        return _name(sig.name, _bit_offset(sig), _bit_offset(sig) + 1, _get_dyn_offset(sig))
-    return f'{sig.name}[{_bit_offset(sig)}]' if sig.raw.width > 1 else sig.name
+    name, off, dyn = _signal_ref(sig, unpacked, vhdl=False)
+    if dyn is not None:
+        return _name(name, off, off + 1, dyn)
+    return f'{name}[{off}]' if sig.raw.width > 1 else name
 
 
 def _mapped_range_expr(map_out: list[BitMap], name_inp: str, lo: int, hi: int, inp_offset: str | None) -> str:
@@ -91,51 +79,40 @@ def _mapped_range_expr(map_out: list[BitMap], name_inp: str, lo: int, hi: int, i
     return f'{{{hi - lo}{{{_name(name_inp, ii, ji, inp_offset)}}}}}'
 
 
-def gen_mux_assignments_conn(conn: Conn, enable_sig_name: str, dst_off: str | None) -> list[str]:
-    assert conn.alt_src is not None
-    src_map, _ = gen_io_map(conn.src.precisions, conn.dst.precisions, True, _bit_offset(conn.src), _bit_offset(conn.dst))
-    alt_map, _ = gen_io_map(conn.alt_src.precisions, conn.dst.precisions, True, _bit_offset(conn.alt_src), _bit_offset(conn.dst))
-    src_off = _get_dyn_offset(conn.src)
-    alt_off = _get_dyn_offset(conn.alt_src)
-    bounds = sorted({bit for bm in src_map + alt_map for bit in bm.dst})
-    return [
-        f'assign {_name(conn.dst.name, lo, hi, dst_off)} = {enable_sig_name} ? '
-        f'{_mapped_range_expr(src_map, conn.src.name, lo, hi, src_off)} : '
-        f'{_mapped_range_expr(alt_map, conn.alt_src.name, lo, hi, alt_off)};'
-        for lo, hi in zip(bounds, bounds[1:])
-    ]
-
-
-def gen_assignments_conn(conn: Conn, indent: int = 4) -> str:
+def gen_assignments_conn(conn: Conn, indent: int, unpacked: _Arrays) -> str:
     pad = ' ' * indent
-    src_off, dst_off = _get_dyn_offset(conn.src), _get_dyn_offset(conn.dst)
-    esig = conn.enable_if
-    enable_sig_name = _single_bit(esig) if esig is not None else None
-    if not conn.clocked and conn.alt_src is not None:
-        assert enable_sig_name is not None
-        return '\n'.join(f'{pad}{line}' for line in gen_mux_assignments_conn(conn, enable_sig_name, dst_off))
+    enable_sig_name = _single_bit(conn.enable_if, unpacked) if conn.enable_if is not None else None
+    src = _signal_ref(conn.src, unpacked, vhdl=False)
+    dst = _signal_ref(conn.dst, unpacked, vhdl=False)
+    src_map, _ = gen_io_map(conn.src.precisions, conn.dst.precisions, True, src.bit, dst.bit)
+    alt_lines = None
+    if conn.alt_src is not None:
+        alt = _signal_ref(conn.alt_src, unpacked, vhdl=False)
+        alt_map, _ = gen_io_map(conn.alt_src.precisions, conn.dst.precisions, True, alt.bit, dst.bit)
+        if not conn.clocked:
+            bounds = sorted({bit for bm in src_map + alt_map for bit in bm.dst})
+            return '\n'.join(
+                f'{pad}assign {_name(dst.name, lo, hi, dst.offset)} = {enable_sig_name} ? '
+                f'{_mapped_range_expr(src_map, src.name, lo, hi, src.offset)} : '
+                f'{_mapped_range_expr(alt_map, alt.name, lo, hi, alt.offset)};'
+                for lo, hi in zip(bounds, bounds[1:])
+            )
+        alt_lines = gen_assignments(alt_map, alt.name, dst.name, True, alt.offset, dst.offset)
 
-    io_map, _ = gen_io_map(conn.src.precisions, conn.dst.precisions, True, _bit_offset(conn.src), _bit_offset(conn.dst))
-    src_lines = gen_assignments(io_map, conn.src.name, conn.dst.name, conn.clocked, src_off, dst_off)
+    src_lines = gen_assignments(src_map, src.name, dst.name, conn.clocked, src.offset, dst.offset)
     if enable_sig_name is None:
         return '\n'.join(f'{pad}{line}' for line in src_lines)
 
     inner = ' ' * (indent + 4)
     src_str = '\n'.join(f'{inner}{line}' for line in src_lines)
-    if conn.alt_src is None:
+    if alt_lines is None:
         return f'{pad}if ({enable_sig_name}) begin\n{src_str}\n{pad}end'
 
-    alt_io_map, _ = gen_io_map(
-        conn.alt_src.precisions, conn.dst.precisions, True, _bit_offset(conn.alt_src), _bit_offset(conn.dst)
-    )
-    alt_lines = gen_assignments(
-        alt_io_map, conn.alt_src.name, conn.dst.name, conn.clocked, _get_dyn_offset(conn.alt_src), dst_off
-    )
     alt_str = '\n'.join(f'{inner}{line}' for line in alt_lines)
     return f'{pad}if ({enable_sig_name}) begin\n{src_str}\n{pad}end else begin\n{alt_str}\n{pad}end'
 
 
-def _register_block(fsm: FSM) -> str:
+def _register_block(fsm: FSM, unpacked: _Arrays) -> str:
     conns_by_dst: dict[str, list[Conn]] = {}
     for conn in fsm.reg_conns:
         conns_by_dst.setdefault(conn.dst.name, []).append(conn)
@@ -145,10 +122,10 @@ def _register_block(fsm: FSM) -> str:
         if not sig.reg:
             continue
         body = '\n'.join(
-            gen_assignments_conn(conn, 12 if sig.rst_if is not None else 8) for conn in conns_by_dst.get(sig.name, ())
+            gen_assignments_conn(conn, 12 if sig.rst_if is not None else 8, unpacked) for conn in conns_by_dst.get(sig.name, ())
         )
         if sig.rst_if is not None:
-            rst = f'        if ({_single_bit(sig.rst_if)}) begin\n            {sig.name} <= {_rst_bin(sig)};'
+            rst = f'        if ({_single_bit(sig.rst_if, unpacked)}) begin\n            {sig.name} <= {_rst_bin(sig)};'
             sections.append(f'{rst}\n        end else begin\n{body}\n        end' if body else f'{rst}\n        end')
         elif body:
             sections.append(body)
@@ -174,15 +151,25 @@ def _fmt_attr_val(v: str | int | bool) -> str:
     return f'"{v}"'
 
 
-def _to_def_str(sig: Signal, pad=False, force_wire: bool = False, port: str | None = None) -> str:
-    if not pad:
+def _fmt_attrs(sig: Signal) -> str | None:
+    items = [f'{k} = {_fmt_attr_val(v)}' for k, v in sig.attrs.items() if not k.startswith('alkaid::')]
+    return f'(* {", ".join(items)} *)' if items else None
+
+
+def _to_def_str(
+    sig: Signal, pad=False, force_wire: bool = False, port: str | None = None, *, array: _WordArray | None = None
+) -> str:
+    if array:
+        width = array.bits_per_word
+    elif not pad:
         width = sig.width
     else:
         width = sig.size * sum(_padded_prec(sig.precisions))
     kind = 'reg' if sig.reg and not force_wire else 'wire'
-    attrs = f'(* {", ".join(f"{k} = {_fmt_attr_val(v)}" for k, v in sig.attrs.items())} *)' if sig.attrs and not pad else None
+    attrs = _fmt_attrs(sig) if not pad else None
     _type = ' '.join(filter(None, (attrs, port, kind)))
-    return f'{_type} [{width - 1}:0] {sig.name}'
+    suffix = f' [0:{array.num_words - 1}]' if array else ''
+    return f'{_type} [{width - 1}:0] {sig.name}{suffix}'
 
 
 def to_header(fsm: FSM, name: str, pad: bool):
@@ -223,7 +210,8 @@ def fsm_logic_gen(
 
     # signal declare
 
-    intermediate = [f'{_to_def_str(sig)};' for sig in fsm.internal_signals]
+    unpacked = _unpacked_arrays(fsm)
+    intermediate = [f'{_to_def_str(sig, array=unpacked.get(sig.name))};' for sig in fsm.internal_signals]
     signal_defs = '    ' + '\n    '.join(intermediate)
 
     # comb logic
@@ -242,15 +230,34 @@ def fsm_logic_gen(
 
     # connections
 
-    conns = [gen_assignments_conn(conn, 4) for conn in fsm.comb_conns]
-    reg_assignment_block = _register_block(fsm)
+    conns = [gen_assignments_conn(conn, 4, unpacked) for conn in fsm.comb_conns]
+    reg_assignment_block = _register_block(fsm, unpacked)
 
     # initial
 
-    sig_need_initial = [sig for sig in fsm.signals.values() if sig.reg and sig.rst_to is not None]
-    rst_values = [_rst_bin(sig) for sig in sig_need_initial]
-    rst_assignments_str = '\n        '.join([f'{sig.name} = {rst_val};' for sig, rst_val in zip(sig_need_initial, rst_values)])
-    if sig_need_initial:
+    rst_lines: list[str] = []
+    used_names = set(fsm.signals)
+    init_index = None
+    for sig in fsm.signals.values():
+        if not (sig.reg and sig.rst_to is not None):
+            continue
+        array = unpacked.get(sig.name)
+        if array is None:
+            rst_lines.append(f'{sig.name} = {_rst_bin(sig)};')
+            continue
+        if init_index is None:
+            init_index = sanitize_hdl_ident('init_idx', used_names, flavor='verilog')
+            signal_defs += f'\n    integer {init_index};'
+        i = init_index
+        if (word := array.uniform_init(sig)) is not None:
+            value = _rst_bin(word)
+        else:
+            data = sanitize_hdl_ident(f'init_{sig.name}', used_names, flavor='verilog')
+            signal_defs += f'\n    localparam [{sig.width - 1}:0] {data} = {_rst_bin(sig)};'
+            value = f'{data}[{i} * {array.bits_per_word} +: {array.bits_per_word}]'
+        rst_lines.append(f'for ({i} = 0; {i} < {array.num_words}; {i} = {i} + 1) {sig.name}[{i}] = {value};')
+    if rst_lines:
+        rst_assignments_str = '\n        '.join(rst_lines)
         initial = f"""\n\n    initial begin
         {rst_assignments_str}
     end"""
