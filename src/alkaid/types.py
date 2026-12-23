@@ -3,14 +3,14 @@ import json
 import os
 import struct
 from collections.abc import Sequence
-from functools import cached_property, lru_cache, singledispatch
-from math import floor
+from functools import cached_property, lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, NamedTuple, overload
 
 import numpy as np
 from numpy import float32, int8
 from numpy.typing import NDArray
+from quantizers import fixed_quantize
 
 from ._binary import (
     alir_interp_run,
@@ -109,53 +109,20 @@ class DAState(NamedTuple):
     kernel: NDArray[float32]
 
 
-T = TypeVar('T', 'FVariable', float, int, np.float32, np.float64)
+@overload
+def _quantize(v: float, k: int | bool, i: int, f: int, round_mode: str = 'TRN') -> float: ...
 
 
-@singledispatch
-def _relu(v: 'T', i: int | None = None, f: int | None = None, round_mode: str = 'TRN') -> 'T':
+@overload
+def _quantize(v: 'FVariable', k: int | bool, i: int, f: int, round_mode: str = 'TRN') -> 'FVariable': ...
+
+
+def _quantize(v, k: int | bool, i: int, f: int, round_mode: str = 'TRN'):
     from .trace.fixed_variable import FVariable
 
-    assert isinstance(v, FVariable), f'Unknown type {type(v)} for symbolic relu'
-    return v.relu(i, f, round_mode=round_mode)
-
-
-@_relu.register(float)
-@_relu.register(int)
-@_relu.register(np.float32)
-@_relu.register(np.float64)
-def _(v, i: int | None = None, f: int | None = None, round_mode: str = 'TRN'):
-    v = max(0, v)
-    if f is not None:
-        if round_mode.upper() == 'RND':
-            v += 2.0 ** (-f - 1)
-        sf = 2.0**f
-        v = floor(v * sf) / sf
-    if i is not None:
-        v = v % 2.0**i
-    return v
-
-
-@singledispatch
-def _quantize(v: 'T', k: int | bool, i: int, f: int, round_mode: str = 'TRN') -> 'T':
-    from .trace.fixed_variable import FVariable
-
-    assert isinstance(v, FVariable), f'Unknown type {type(v)} for symbolic quantization'
-    return v.quantize(k, i, f, round_mode=round_mode)
-
-
-@_quantize.register(float)
-@_quantize.register(int)
-@_quantize.register(np.floating)
-@_quantize.register(np.integer)
-@_quantize.register(np.bool_)
-def _(v, k: int | bool, i: int, f: int, round_mode: str = 'TRN'):
-    if round_mode.upper() == 'RND':
-        v += 2.0 ** (-f - 1)
-    b = k + i + f
-    bias = 2.0 ** (b - 1) * k
-    eps = 2.0**-f
-    return eps * ((np.floor(v / eps) + bias) % 2.0**b - bias)
+    if isinstance(v, FVariable):
+        return v.quantize(k, i, f, round_mode=round_mode)
+    return float(fixed_quantize(v, k, i, f, round_mode=round_mode, overflow_mode='WRAP'))
 
 
 class JSONEncoder(json.JSONEncoder):
@@ -222,8 +189,7 @@ class CombLogic(_CombLogic):
         inp : list | np.ndarray | tuple
             Input data to be processed, flattened across its axes in row-major order.
         quantize : bool
-            If True, the input data will be quantized to the output quantization intervals.
-            Only floating point data types are supported when quantize is True.
+            Quantize inputs to their declared formats. Internal quantization is unchanged.
             Default is True.
         debug : bool
             If True, the function will print debug information about the operations being performed.
@@ -245,7 +211,7 @@ class CombLogic(_CombLogic):
 
         if quantize:  # TRN and WRAP
             k, i, f = self.inp_kifs
-            _inp = [_quantize(*x, round_mode='TRN') for x in zip(_inp, k, i, f)]
+            _inp = np.asarray([_quantize(*x) for x in zip(_inp, k, i, f)])
         _inp = _inp * (2.0 ** np.array(self.inp_shifts))
 
         for i, op in enumerate(self.ops):
@@ -336,7 +302,7 @@ class CombLogic(_CombLogic):
             case 2:  # relu(+/-x)
                 v = buf[op.addr[0]]
                 _, _i, _f = op.qint.kif
-                ret = _relu(v, _i, _f, round_mode='TRN')
+                ret = v.relu(_i, _f) if isinstance(v, FVariable) else _quantize(max(0, v), 0, _i, _f)
             case 3:  # quantize(+/-x)
                 v = buf[op.addr[0]]
                 shift = op.data[0]

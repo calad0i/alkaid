@@ -17,158 +17,75 @@ namespace alir {
                 out[s] = -in0[s];
         }
 
+        inline int64_t wrap(int64_t value, const OpHeader &h) {
+            const uint64_t sign = (h.flags & 1) ? sign_from(h.w_out) : 0;
+            return ((value & mask_from(h.w_out)) ^ sign) - sign;
+        }
+
+        inline int64_t rescale(int64_t value, int32_t shift) {
+            return shift >= 0 ? value >> shift : value << -shift;
+        }
+
         template <int B, typename T>
         inline void op_input(
             int64_t *out,
             const T *inputs,
             size_t n_in,
-            uint32_t input_idx,
+            const Op_Input &op,
             double scale,
             int32_t shift,
-            int64_t mask,
-            int64_t sign_bit,
-            bool out_signed,
             size_t batch_size
         ) {
-            for (size_t s = 0; s < B; ++s) {
-                if (s >= batch_size) {
-                    out[s] = 0;
-                    continue;
-                }
+            for (size_t s = 0; s < batch_size; ++s) {
+                const T v = inputs[s * n_in + op.input_idx];
                 int64_t iv;
-                if constexpr (std::is_same_v<T, int64_t>) {
-                    iv = inputs[s * n_in + input_idx];
-                    if (shift != 0)
-                        iv = shift > 0 ? iv << shift : iv >> -shift;
-                }
+                if constexpr (std::is_same_v<T, int64_t>)
+                    iv = rescale(v, -shift);
                 else {
-                    double f = inputs[s * n_in + input_idx] * scale;
-                    iv = static_cast<int64_t>(f); // floor but int arith
+                    const double f = v * scale;
+                    iv = static_cast<int64_t>(f);
                     iv -= static_cast<double>(iv) > f;
                 }
-                int64_t u = iv & mask;
-                if (out_signed)
-                    u = (u ^ sign_bit) - sign_bit;
-                out[s] = u;
+                out[s] = wrap(iv, op.h);
             }
-        }
-
-        template <int B, bool SUB>
-        inline void op_shift_add(
-            int64_t *out,
-            const int64_t *in0,
-            const int64_t *in1,
-            int32_t actual_shift_v2,
-            int32_t global_shift
-        ) {
-            if (actual_shift_v2 >= 0) {
-                const int32_t sh = actual_shift_v2;
-#pragma omp simd
-                for (int s = 0; s < B; ++s) {
-                    int64_t r = SUB ? (in0[s] - (in1[s] << sh)) : (in0[s] + (in1[s] << sh));
-                    r >>= global_shift;
-                    out[s] = r;
-                }
-            }
-            else {
-                const int32_t sh = -actual_shift_v2;
-#pragma omp simd
-                for (int s = 0; s < B; ++s) {
-                    int64_t r = SUB ? ((in0[s] << sh) - in1[s]) : ((in0[s] << sh) + in1[s]);
-                    r >>= global_shift;
-                    out[s] = r;
-                }
-            }
+            for (size_t s = batch_size; s < B; ++s)
+                out[s] = 0;
         }
 
         template <int B>
-        inline void op_sum(
-            int64_t *out,
-            const int64_t *buffer,
-            const Op_SumTerm *terms,
-            uint32_t n_terms,
-            int32_t global_shift
-        ) {
+        inline void op_shift_add(int64_t *out, const int64_t *in0, const int64_t *in1, const Op_AddSub &op) {
+#pragma omp simd
+            for (int s = 0; s < B; ++s) {
+                const int64_t a = in0[s] << op.shift0;
+                const int64_t b = in1[s] << op.shift1;
+                out[s] = rescale(op.h.opcode == 0 ? a + b : a - b, op.global_shift);
+            }
+        }
+
+        template <int B> inline void op_sum(int64_t *out, const int64_t *buffer, const Op_Sum &op) {
             for (int s = 0; s < B; ++s) {
                 int64_t acc = 0;
-                for (uint32_t i = 0; i < n_terms; ++i) {
-                    const Op_SumTerm &term = terms[i];
-                    int64_t v = buffer[(size_t)term.addr * B + s];
-                    if (term.shift >= 0)
-                        v <<= term.shift;
-                    else
-                        v >>= -term.shift;
+                for (uint32_t i = 0; i < op.n_terms; ++i) {
+                    const auto &term = op.terms[i];
+                    const int64_t v = buffer[(size_t)term.addr * B + s] << term.shift;
                     acc = term.sign > 0 ? acc + v : acc - v;
                 }
-                out[s] = global_shift >= 0 ? (acc >> global_shift) : (acc << -global_shift);
+                out[s] = rescale(acc, op.global_shift);
             }
         }
 
-        inline int64_t reduce_lane(int64_t v, int32_t shift, int64_t mask, int64_t sign_bit, bool out_signed) {
-            v >>= shift;
-            v &= mask;
-            if (out_signed)
-                v = (v ^ sign_bit) - sign_bit;
-            return v;
-        }
-
-        template <int B>
-        inline void op_relu(
-            int64_t *out,
-            const int64_t *in0,
-            int32_t reduce_shift,
-            int64_t mask,
-            int64_t sign_bit,
-            bool out_signed
-        ) {
+        template <int B> inline void op_quantize(int64_t *out, const int64_t *in0, const Op_ReluQuant &op) {
 #pragma omp simd
             for (int s = 0; s < B; ++s) {
-                int64_t v = in0[s];
-                v = (v < 0) ? 0 : v;
-                out[s] = reduce_lane(v, reduce_shift, mask, sign_bit, out_signed);
+                const int64_t v = op.h.opcode == 2 && in0[s] < 0 ? 0 : in0[s];
+                out[s] = wrap(rescale(v, op.reduce_shift), op.h);
             }
         }
 
-        template <int B>
-        inline void op_quantize(
-            int64_t *out,
-            const int64_t *in0,
-            int32_t reduce_shift,
-            int64_t mask,
-            int64_t sign_bit,
-            bool out_signed
-        ) {
+        template <int B> inline void op_const_add(int64_t *out, const int64_t *in0, const Op_ConstAdd &op) {
 #pragma omp simd
-            for (int s = 0; s < B; ++s) {
-                out[s] = reduce_lane(in0[s], reduce_shift, mask, sign_bit, out_signed);
-            }
-        }
-
-        template <int B>
-        inline void op_const_add(
-            int64_t *out,
-            const int64_t *in0,
-            int32_t actual_shift,
-            int32_t global_shift,
-            int64_t v2_payload
-        ) {
-            if (actual_shift >= 0) {
-#pragma omp simd
-                for (int s = 0; s < B; ++s) {
-                    int64_t r = in0[s] + v2_payload;
-                    r >>= global_shift;
-                    out[s] = r;
-                }
-            }
-            else {
-                const int32_t sh = -actual_shift;
-#pragma omp simd
-                for (int s = 0; s < B; ++s) {
-                    int64_t r = (in0[s] << sh) + v2_payload;
-                    r >>= global_shift;
-                    out[s] = r;
-                }
-            }
+            for (int s = 0; s < B; ++s)
+                out[s] = rescale((in0[s] << op.shift) + op.value, op.global_shift);
         }
 
         template <int B> inline void op_const(int64_t *out, int64_t constv) {
@@ -183,24 +100,11 @@ namespace alir {
             const int64_t *in0,
             const int64_t *in1,
             const int64_t *inc,
-            int32_t shift0,
-            int32_t shift1,
-            int32_t W_cond_minus_1,
-            int64_t mask_out,
-            int64_t sign_out,
-            bool out_signed
+            const Op_MsbMux &op
         ) {
             for (int s = 0; s < B; ++s) {
-                int64_t cond = (inc[s] >> W_cond_minus_1) & 1;
-                int64_t pa = in0[s];
-                pa <<= shift0;
-                int64_t pb = in1[s];
-                pb <<= shift1;
-                int64_t v = cond ? pa : pb;
-                v &= mask_out;
-                if (out_signed)
-                    v = (v ^ sign_out) - sign_out;
-                out[s] = v;
+                const bool cond = (inc[s] >> (op.h.w_in - 1)) & 1;
+                out[s] = wrap(cond ? in0[s] << op.shift0 : in1[s] << op.shift1, op.h);
             }
         }
 

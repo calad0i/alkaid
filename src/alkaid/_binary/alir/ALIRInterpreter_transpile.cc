@@ -138,15 +138,17 @@ namespace alir {
                 const int32_t shift = i64_to_i32(op_data(raw, data_pool, i, 0), i, "shift");
                 const DType &d0 = dtypes[a];
                 const DType &d1 = dtypes[b];
-                const int32_t actual = shift + d0.fractionals - d1.fractionals;
-                const int32_t global = std::max(d0.fractionals, d1.fractionals - shift) - d_out.fractionals;
+                const int32_t f0 = d0.fractionals;
+                const int32_t f1 = d1.fractionals - shift;
+                const int32_t common = std::max(f0, f1);
                 op.add_sub = Op_AddSub{};
                 op.add_sub.h.opcode = static_cast<int8_t>(raw.opcode);
                 op.add_sub.h.addr_out = addr_out;
                 op.add_sub.a0 = program[a].h.addr_out;
                 op.add_sub.a1 = program[b].h.addr_out;
-                op.add_sub.actual_shift_v2 = static_cast<int8_t>(actual);
-                op.add_sub.global_shift = static_cast<int8_t>(global);
+                op.add_sub.shift0 = common - f0;
+                op.add_sub.shift1 = common - f1;
+                op.add_sub.global_shift = common - d_out.fractionals;
                 break;
             }
             case 11: {
@@ -199,17 +201,14 @@ namespace alir {
                 const uint32_t x = op_addr(raw, addr_pool, i, 0);
                 const int32_t const_shift = i64_to_i32(op_data(raw, data_pool, i, 1), i, "const_shift");
                 const DType &d0 = dtypes[x];
-                const int32_t actual = -const_shift + d0.fractionals;
-                const int32_t global = std::max(d0.fractionals, const_shift) - d_out.fractionals;
-                const int64_t v2 = op_data(raw, data_pool, i, 0);
-                const int64_t payload = (actual >= 0) ? (v2 << actual) : v2;
+                const int32_t common = std::max(d0.fractionals, const_shift);
                 op.const_add = Op_ConstAdd{};
                 op.const_add.h.opcode = 4;
                 op.const_add.h.addr_out = addr_out;
                 op.const_add.a0 = program[x].h.addr_out;
-                op.const_add.actual_shift = static_cast<int8_t>(actual);
-                op.const_add.global_shift = static_cast<int8_t>(global);
-                op.const_add.v2_payload = payload;
+                op.const_add.shift = common - d0.fractionals;
+                op.const_add.global_shift = common - d_out.fractionals;
+                op.const_add.value = op_data(raw, data_pool, i, 0) << (common - const_shift);
                 break;
             }
             case 5: {

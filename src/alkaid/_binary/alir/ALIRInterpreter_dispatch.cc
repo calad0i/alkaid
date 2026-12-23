@@ -5,169 +5,54 @@ namespace alir {
 
     template <int B, typename T>
     void ALIRInterpreter::exec_batch_core(const T *inputs, size_t batch_size, int64_t *buffer) const {
-        const Op *ops_ptr = ops.data();
-        const double *scales_ptr = input_scales.data();
-        const size_t nin = n_in;
-
+        const auto slot = [buffer](uint32_t addr) { return buffer + (size_t)addr * B; };
         for (size_t i = 0; i < n_ops; ++i) {
-            const Op &op = ops_ptr[i];
-
+            const Op &op = ops[i];
+            int64_t *out = slot(op.h.addr_out);
             switch (op.h.opcode) {
-            case -2: {
-                const auto &_op = op.neg;
-                op_neg<B>(buffer + (size_t)_op.h.addr_out * B, buffer + (size_t)_op.a0 * B);
-                break;
-            }
-            case -1: {
-                const auto &_op = op.input;
+            case -2: op_neg<B>(out, slot(op.neg.a0)); break;
+            case -1:
                 op_input<B>(
-                    buffer + (size_t)_op.h.addr_out * B,
-                    inputs,
-                    nin,
-                    _op.input_idx,
-                    scales_ptr[i],
-                    inp_shifts[_op.input_idx],
-                    mask_from(_op.h.w_out),
-                    sign_from(_op.h.w_out),
-                    (_op.h.flags & 0x1) != 0,
-                    batch_size
+                    out, inputs, n_in, op.input, input_scales[i], inp_shifts[op.input.input_idx], batch_size
                 );
                 break;
-            }
-            case 0: {
-                const auto &_op = op.add_sub;
-                op_shift_add<B, false>(
-                    buffer + (size_t)_op.h.addr_out * B,
-                    buffer + (size_t)_op.a0 * B,
-                    buffer + (size_t)_op.a1 * B,
-                    _op.actual_shift_v2,
-                    _op.global_shift
-                );
-                break;
-            }
-            case 1: {
-                const auto &_op = op.add_sub;
-                op_shift_add<B, true>(
-                    buffer + (size_t)_op.h.addr_out * B,
-                    buffer + (size_t)_op.a0 * B,
-                    buffer + (size_t)_op.a1 * B,
-                    _op.actual_shift_v2,
-                    _op.global_shift
-                );
-                break;
-            }
-            case 2: {
-                const auto &_op = op.reduce;
-                op_relu<B>(
-                    buffer + (size_t)_op.h.addr_out * B,
-                    buffer + (size_t)_op.a0 * B,
-                    _op.reduce_shift,
-                    mask_from(_op.h.w_out),
-                    sign_from(_op.h.w_out),
-                    (_op.h.flags & 0x1) != 0
-                );
-                break;
-            }
-            case 3: {
-                const auto &_op = op.reduce;
-                op_quantize<B>(
-                    buffer + (size_t)_op.h.addr_out * B,
-                    buffer + (size_t)_op.a0 * B,
-                    _op.reduce_shift,
-                    mask_from(_op.h.w_out),
-                    sign_from(_op.h.w_out),
-                    (_op.h.flags & 0x1) != 0
-                );
-                break;
-            }
-            case 4: {
-                const auto &_op = op.const_add;
-                op_const_add<B>(
-                    buffer + (size_t)_op.h.addr_out * B,
-                    buffer + (size_t)_op.a0 * B,
-                    _op.actual_shift,
-                    _op.global_shift,
-                    _op.v2_payload
-                );
-                break;
-            }
-            case 5: {
-                const auto &_op = op.constant;
-                op_const<B>(buffer + (size_t)_op.h.addr_out * B, _op.const_val);
-                break;
-            }
+            case 0:
+            case 1: op_shift_add<B>(out, slot(op.add_sub.a0), slot(op.add_sub.a1), op.add_sub); break;
+            case 2:
+            case 3: op_quantize<B>(out, slot(op.reduce.a0), op.reduce); break;
+            case 4: op_const_add<B>(out, slot(op.const_add.a0), op.const_add); break;
+            case 5: op_const<B>(out, op.constant.const_val); break;
             case 6: {
-                const auto &_op = op.mux;
-                op_msb_mux<B>(
-                    buffer + (size_t)_op.h.addr_out * B,
-                    buffer + (size_t)_op.a0 * B,
-                    buffer + (size_t)_op.a1 * B,
-                    buffer + (size_t)_op.cond * B,
-                    _op.shift0,
-                    _op.shift1,
-                    /*W_cond_minus_1=*/_op.h.w_in - 1,
-                    mask_from(_op.h.w_out),
-                    sign_from(_op.h.w_out),
-                    (_op.h.flags & 0x1) != 0
-                );
+                const auto &mux = op.mux;
+                op_msb_mux<B>(out, slot(mux.a0), slot(mux.a1), slot(mux.cond), mux);
                 break;
             }
-            case 7: {
-                const auto &_op = op.mul;
-                op_mul<B>(
-                    buffer + (size_t)_op.h.addr_out * B,
-                    buffer + (size_t)_op.a0 * B,
-                    buffer + (size_t)_op.a1 * B
-                );
-                break;
-            }
+            case 7: op_mul<B>(out, slot(op.mul.a0), slot(op.mul.a1)); break;
             case 8: {
-                const auto &_op = op.lookup;
-                // `zero = -input_signed * 2^(W_in-1)`; fold with data_high
-                // into `off`. Cheap — a few ALU ops per op, not per sample.
-                const int64_t sign = ((_op.h.flags & 0x1) != 0) ? (int64_t(1) << (_op.h.w_in - 1)) : 0;
-                const int64_t off = -sign + _op.data_high;
-                const auto &table = lookup_tables[_op.table_idx];
+                const auto &lookup = op.lookup;
+                const int64_t sign = (op.h.flags & 1) ? sign_from(op.h.w_in) : 0;
+                const auto &table = lookup_tables[lookup.table_idx];
                 op_lookup<B>(
-                    buffer + (size_t)_op.h.addr_out * B,
-                    buffer + (size_t)_op.a0 * B,
+                    out,
+                    slot(lookup.a0),
                     table.data(),
-                    (int64_t)table.size(),
-                    off,
+                    table.size(),
+                    lookup.data_high - sign,
                     ignore_oob_lookup
                 );
                 break;
             }
-            case 9: {
-                const auto &_op = op.bit_un;
+            case 9:
                 op_bit_unary<B>(
-                    buffer + (size_t)_op.h.addr_out * B,
-                    buffer + (size_t)_op.a0 * B,
-                    _op.sub_op,
-                    mask_from(_op.h.w_in),
-                    (_op.h.flags & 0x1) != 0
+                    out, slot(op.bit_un.a0), op.bit_un.sub_op, mask_from(op.h.w_in), op.h.flags & 1
                 );
                 break;
-            }
             case 10: {
-                const auto &_op = op.bit_bin;
-                op_bit_binary<B>(
-                    buffer + (size_t)_op.h.addr_out * B,
-                    buffer + (size_t)_op.a0 * B,
-                    buffer + (size_t)_op.a1 * B,
-                    _op.shl_a,
-                    _op.shl_b,
-                    _op.bit_op
-                );
+                const auto &bit = op.bit_bin;
+                op_bit_binary<B>(out, slot(bit.a0), slot(bit.a1), bit.shl_a, bit.shl_b, bit.bit_op);
                 break;
             }
-            case 11: {
-                const auto &_op = op.sum;
-                op_sum<B>(
-                    buffer + (size_t)_op.h.addr_out * B, buffer, _op.terms, _op.n_terms, _op.global_shift
-                );
-                break;
-            }
+            case 11: op_sum<B>(out, buffer, op.sum); break;
             default:
                 throw std::runtime_error(
                     "exec_batch_core: unknown opcode " + std::to_string(op.h.opcode) + " at index " +

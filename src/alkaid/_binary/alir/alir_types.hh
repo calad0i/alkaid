@@ -62,10 +62,9 @@ namespace alir {
         OpHeader h;
         uint32_t a0;
         uint32_t a1;
-        int8_t actual_shift_v2;
+        uint8_t shift0, shift1;
         int8_t global_shift;
-        int16_t _pad0;
-        int32_t _pad1;
+        uint8_t _pad[5];
     };
 
     struct Op_SumTerm {
@@ -91,14 +90,13 @@ namespace alir {
         uint8_t _pad[11];
     };
 
-    // v2_payload holds `v2 << actual_shift` when actual_shift >= 0, else raw v2.
     struct Op_ConstAdd {
         OpHeader h;
         uint32_t a0;
-        int8_t actual_shift;
+        uint8_t shift;
         int8_t global_shift;
         int16_t _pad;
-        int64_t v2_payload;
+        int64_t value;
     };
 
     struct Op_Const {

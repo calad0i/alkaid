@@ -88,6 +88,8 @@ HDL_STATIC_UNITS: frozenset[str] = frozenset(
         'negative',
         'shift_adder',
         'ternary_adder',
+        '_ternary_sum',
+        'internal_ternary_sum',
     }
 )
 
