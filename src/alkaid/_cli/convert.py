@@ -30,7 +30,7 @@ def to_alkaid(
     metadata=None,
     inputs_kif: tuple[int, int, int] | None = None,
     xls_opt: bool = False,
-    no_shreg: bool = False,
+    default_no_shreg: bool = True,
     opt: bool = True,
     n_stages: int = -1,
     no_ternary: bool = False,
@@ -112,7 +112,7 @@ def to_alkaid(
             n_stages=n_stages,
             ternary_fuse=not no_ternary,
         )
-        da_model.write(metadata, xls_opt=xls_opt, no_shreg=no_shreg)
+        da_model.write(metadata, xls_opt=xls_opt, default_no_shreg=default_no_shreg)
     else:
         da_model = HLSModel(
             comb,
@@ -234,7 +234,7 @@ def convert_main(args):
         metadata=metadata,
         inputs_kif=args.inputs_kif,
         xls_opt=args.xls_opt,
-        no_shreg=args.no_shreg,
+        default_no_shreg=not args.shreg,
         opt=not args.no_opt,
         n_stages=args.n_stages,
         no_ternary=args.no_ternary,
@@ -305,9 +305,10 @@ def _add_convert_args(parser: argparse.ArgumentParser):
         help='Use XLS for Verilog generation. Requires xls-python and only applies when --flavor is set to verilog.',
     )
     parser.add_argument(
-        '--no-shreg',
-        action='store_true',
-        help='Whether to add shreg_extract="no" attribute to all pipeline registers in the generated RTL code.',
+        '--shreg',
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help='Allow shift-register (SRL) extraction on pipeline registers (default: --no-shreg, emitting shreg_extract="no").',
     )
     parser.add_argument(
         '--no-opt',

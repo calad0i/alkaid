@@ -16,7 +16,7 @@ from ...stateful.passes import fuse_fsm_ternary, hdl_unit_reserved, sanitize_hdl
 from ...trace.passes import add_surrogate, dead_code_elimin, fuse_ternary_adders
 from ...trace.pipeline import to_pipeline
 from ...types import CombLogic, Precision
-from ._utils import _all_combs, _apply_no_shreg, canon_name, run_make_build, verilator_warn_suppression
+from ._utils import _all_combs, _apply_default_no_shreg, canon_name, run_make_build, verilator_warn_suppression
 
 P_I64 = ctypes.POINTER(ctypes.c_int64)
 P_F64 = ctypes.POINTER(ctypes.c_double)
@@ -366,7 +366,7 @@ class RTLModel:
         self,
         metadata: None | dict[str, Any] = None,
         xls_opt: bool = False,
-        no_shreg: bool = False,
+        default_no_shreg: bool = True,
     ):
         (self._path / 'src/static').mkdir(parents=True, exist_ok=True)
         (self._path / 'sim').mkdir(parents=True, exist_ok=True)
@@ -376,8 +376,8 @@ class RTLModel:
         suffix = 'v' if flavor == 'verilog' else 'vhd'
         comb_logic_gen_fn = None
         fsm = sanitize_hdl_fsm(self.fsm, flavor=flavor, top_name=self._prj_name)
-        if no_shreg:
-            fsm = _apply_no_shreg(fsm)
+        if default_no_shreg:
+            fsm = _apply_default_no_shreg(fsm)
         if flavor == 'vhdl':
             assert not xls_opt, 'XLS optimizations are not supported for VHDL codegen.'
             from .vhdl.fsm import fsm_logic_gen, generate_io_wrapper
@@ -504,10 +504,10 @@ class RTLModel:
         clean: bool = True,
         metadata: None | dict[str, Any] = None,
         xls_opt: bool = False,
-        no_shreg: bool = False,
+        default_no_shreg: bool = True,
         _env: dict[str, str] | None = None,
     ):
-        self.write(metadata=metadata, xls_opt=xls_opt, no_shreg=no_shreg)
+        self.write(metadata=metadata, xls_opt=xls_opt, default_no_shreg=default_no_shreg)
         self._compile(verbose=verbose, openmp=openmp, nproc=nproc, o3=o3, clean=clean, _env=_env)
 
     def _destroy(self):
